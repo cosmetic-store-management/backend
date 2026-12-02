@@ -503,4 +503,50 @@ export class ReportService {
   });
 };
 
+// ── COGS & Gross Margin (Batch-level) ────────────────────────────────────────
+
+  getCogsMarginReport = async (
+    startDate?: string,
+    endDate?: string,
+    limit: number = 50,
+  ) => {
+    const completedFilter = buildCompletedDateFilter(startDate, endDate);
+    const [revenueSummary, products] = await Promise.all([
+      this.reportRepo.aggregateRevenue(completedFilter),
+      this.reportRepo.aggregateCogsMarginByProduct(
+        completedFilter,
+        Math.min(Math.max(Number(limit) || 50, 1), 200),
+      ),
+    ]);
+
+    const totalRevenue = revenueSummary[0]?.totalRevenue || 0;
+    const totalCogs = revenueSummary[0]?.totalCost || 0;
+    const grossProfit = totalRevenue - totalCogs;
+    const grossMarginPercent =
+      totalRevenue > 0
+        ? Math.round((grossProfit / totalRevenue) * 100 * 100) / 100
+        : 0;
+
+    return {
+      summary: {
+        totalRevenue,
+        totalCogs,
+        grossProfit,
+        grossMarginPercent,
+        completedOrders: revenueSummary[0]?.count || 0,
+      },
+      products: products.map((p: any) => ({
+        productId: p._id.productId,
+        variantId: p._id.variantId,
+        productName: p.productName,
+        variantName: p.variantName,
+        unitsSold: p.unitsSold,
+        revenue: p.revenue,
+        cogs: p.cogs,
+        grossProfit: p.grossProfit,
+        grossMarginPercent: p.grossMarginPercent,
+      })),
+    };
+  };
+
 }

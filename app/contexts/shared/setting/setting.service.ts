@@ -43,25 +43,22 @@ export class SettingService {
       doc = await this.settingRepo.create({
         key: "general_settings",
         value: DEFAULT_SETTINGS,
-        description: "General system configuration and payment options",
       });
     }
-    return doc.value;
+    return doc?.value ?? DEFAULT_SETTINGS;
   };
 
-  updateSettings = async (value: any) => {
-    let doc = await this.settingRepo.findByKey("general_settings");
-    if (!doc) {
-      doc = await this.settingRepo.create({
-        key: "general_settings",
-        value: { ...DEFAULT_SETTINGS, ...value },
-        description: "General system configuration and payment options",
-      });
-    } else {
-      doc.value = { ...doc.value, ...value };
-      doc.markModified("value");
-      await this.settingRepo.save(doc);
-    }
-    return doc.value;
+  updateSettings = async (value: Record<string, unknown>) => {
+    const existing = await this.settingRepo.findByKey("general_settings");
+    const mergedValue = {
+      ...DEFAULT_SETTINGS,
+      ...existing?.value,
+      ...value,
+    };
+    const saved = await this.settingRepo.create({
+      key: "general_settings",
+      value: mergedValue,
+    });
+    return saved?.value ?? mergedValue;
   };
 }

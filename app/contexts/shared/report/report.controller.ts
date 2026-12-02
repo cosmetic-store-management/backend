@@ -69,6 +69,20 @@ export class ReportController {
     return response.success(res, result as any);
   });
 
+  getCogsMargin = catchAsync(async (req, res) => {
+    const { startDate, endDate, limit } = req.query as {
+      startDate?: string;
+      endDate?: string;
+      limit?: string;
+    };
+    const result = await this.reportService.getCogsMarginReport(
+      startDate,
+      endDate,
+      limit ? Number(limit) : 50,
+    );
+    return response.success(res, result);
+  });
+
   getExportPdf = catchAsync(async (req, res) => {
     const { startDate, endDate } = req.query as {
       startDate?: string;

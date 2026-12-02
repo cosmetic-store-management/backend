@@ -568,4 +568,54 @@ export class ReportRepository {
   return Voucher.find(dateFilter).lean();
 };
 
+  aggregateCogsMarginByProduct = (dateFilter: any, limit: number = 50) => {
+    const key = cacheKey("aggregateCogsMarginByProduct", dateFilter, limit);
+    return withCache(key, async () => {
+      return Order.aggregate(
+        [
+          { $match: { orderStatus: "completed", ...dateFilter } },
+          { $unwind: "$items" },
+          {
+            $group: {
+              _id: {
+                productId: "$items.productId",
+                variantId: "$items.variantId",
+              },
+              productName: { $first: "$items.productName" },
+              variantName: { $first: "$items.variantName" },
+              unitsSold: { $sum: "$items.quantity" },
+              revenue: { $sum: "$items.lineTotal" },
+              cogs: { $sum: { $ifNull: ["$items.costPriceTotal", 0] } },
+            },
+          },
+          {
+            $addFields: {
+              grossProfit: { $subtract: ["$revenue", "$cogs"] },
+              grossMarginPercent: {
+                $cond: [
+                  { $gt: ["$revenue", 0] },
+                  {
+                    $round: [
+                      {
+                        $multiply: [
+                          { $divide: [{ $subtract: ["$revenue", "$cogs"] }, "$revenue"] },
+                          100,
+                        ],
+                      },
+                      2,
+                    ],
+                  },
+                  0,
+                ],
+              },
+            },
+          },
+          { $sort: { grossProfit: -1 } },
+          { $limit: limit },
+        ],
+        AGG_OPTIONS,
+      );
+    });
+  };
+
 }

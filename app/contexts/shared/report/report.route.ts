@@ -12,6 +12,7 @@ router.get("/vouchers", authenticate, requirePermission("reports.view"), control
 router.get("/revenue-chart", authenticate, requirePermission("reports.view"), controller.getRevenueChart);
 router.get("/category-performance", authenticate, requirePermission("reports.view"), controller.getCategoryPerformance);
 router.get("/payment-methods", authenticate, requirePermission("reports.view"), controller.getPaymentMethods);
+router.get("/cogs-margin", authenticate, requirePermission("reports.view"), controller.getCogsMargin);
 router.get("/export-pdf", authenticate, requirePermission("reports.view"), controller.getExportPdf);
 
 export default router;
