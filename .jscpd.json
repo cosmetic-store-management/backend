@@ -1,0 +1,8 @@
+{
+  "threshold": 15,
+  "reporters": ["console"],
+  "ignore": ["**/node_modules/**", "**/dist/**", "**/prisma/**", "**/tests/**"],
+  "format": ["typescript"],
+  "minLines": 15,
+  "minTokens": 80
+}
