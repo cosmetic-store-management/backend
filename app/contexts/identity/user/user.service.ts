@@ -13,6 +13,7 @@ import bcrypt from "bcryptjs";
 import { mapProduct } from "../../catalog/product/dto/product.response.dto.js";
 import { ProductRepository } from "../../catalog/product/product.repository.js";
 import { OrderRepository } from "../../sales/order/order.repository.js";
+import { generateSecurePassword } from "../../../shared/helpers/crypto-code.js";
 import { injectable, inject } from "tsyringe";
 import { eventBus } from "../../shared/event-bus/index.js";
 
@@ -532,7 +533,7 @@ export class UserService {
   async getOrCreateGuestUser(phone: string, name: string, session?: mongoose.ClientSession, role: string = "guest"): Promise<UserDocument> {
     let customerUser = await this.userRepo.findOneBy({ phone }, session ?? undefined);
     if (!customerUser) {
-      const generatedPassword = `KH_${Math.random().toString(36).substring(2, 8)}`;
+      const generatedPassword = generateSecurePassword("KH_");
       const hashedPassword = await bcrypt.hash(generatedPassword, 10);
       const created = await this.userRepo.createWithSession(
         [

@@ -1,40 +1,89 @@
 import { injectable } from "tsyringe";
-import AuditLog, { type AuditLogDocument } from "./models/audit-log.schema.js";
+import { prisma } from "../../../shared/database/prisma.js";
+
+function mapAuditLog(row: any) {
+  return {
+    ...row,
+    _id: row.id,
+    domain: row.module,
+    description: row.detail,
+  };
+}
 
 @injectable()
 export class AuditLogRepository {
   countLogsBefore(date: Date) {
-    return AuditLog.countDocuments({ createdAt: { $lt: date } });
+    return prisma.auditLog.count({
+      where: { createdAt: { lt: date } },
+    });
   }
 
-  findLogsBefore(date: Date) {
-    return AuditLog.find({ createdAt: { $lt: date } }).lean();
+  async findLogsBefore(date: Date) {
+    const rows = await prisma.auditLog.findMany({
+      where: { createdAt: { lt: date } },
+    });
+    return rows.map(mapAuditLog);
   }
 
-  deleteLogsBefore(date: Date) {
-    return AuditLog.deleteMany({ createdAt: { $lt: date } });
+  async deleteLogsBefore(date: Date) {
+    const result = await prisma.auditLog.deleteMany({
+      where: { createdAt: { lt: date } },
+    });
+    return { deletedCount: result.count };
   }
 
-  createLog(data: {
+  async createLog(data: {
     userId?: string;
     userName: string;
-    action: "create" | "update" | "delete" | "login" | "logout" | "import" | "checkout" | "export";
+    action:
+      | "create"
+      | "update"
+      | "delete"
+      | "login"
+      | "logout"
+      | "import"
+      | "checkout"
+      | "export";
     domain: "identity" | "catalog" | "inventory" | "sales" | "settings" | "system";
     description: string;
     ipAddress: string;
-  }): Promise<AuditLogDocument> {
-    return AuditLog.create(data);
+  }) {
+    const row = await prisma.auditLog.create({
+      data: {
+        userId: data.userId || null,
+        userName: data.userName,
+        action: data.action,
+        module: data.domain,
+        detail: data.description,
+        ipAddress: data.ipAddress,
+      },
+    });
+    return mapAuditLog(row);
   }
 
   async findByQuery(query: Record<string, any>, page: number, limit: number) {
+    const where: Record<string, any> = {};
+    if (query.domain) where.module = query.domain;
+    if (query.action) where.action = query.action;
+    if (query.userId) where.userId = String(query.userId);
+    if (query.createdAt) {
+      where.createdAt = {};
+      if (query.createdAt.$gte) where.createdAt.gte = query.createdAt.$gte;
+      if (query.createdAt.$lte) where.createdAt.lte = query.createdAt.$lte;
+    }
+
     const skip = (page - 1) * limit;
-    const [logs, total] = await Promise.all([
-      AuditLog.find(query).sort({ _id: -1 }).skip(skip).limit(limit).lean(),
-      AuditLog.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.auditLog.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.auditLog.count({ where }),
     ]);
-    
+
     const totalPages = Math.ceil(total / limit);
-    
-    return { logs, total, limit, page, totalPages };
+    return { logs: rows.map(mapAuditLog), total, limit, page, totalPages };
   }
 }

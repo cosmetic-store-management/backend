@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
+import { generateSecureOtp } from "../../../shared/helpers/crypto-code.js";
 import { injectable, inject } from "tsyringe";
 import { AuthRepository } from "./auth.repository.js";
 import { mapUser } from "../user/dto/user.response.dto.js";
@@ -54,7 +55,7 @@ export class AuthService {
   }
 
   async sendOtp(data: SendOtpInput) {
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = generateSecureOtp();
     const expiresAt = new Date(Date.now() + this.OTP_EXPIRY_MS);
     await this.authRepo.upsertOtp(data.email, otpCode, expiresAt);
     logger.info(`\n================================\n🚀 [DEV MODE] MÃ OTP CỦA BẠN LÀ: ${otpCode}\n📧 Gửi cho email: ${data.email}\n================================\n`);
