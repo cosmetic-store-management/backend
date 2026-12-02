@@ -1,3 +1,4 @@
+import { SYSTEM_ACTOR_ID } from "../../../shared/helpers/crypto-code.js";
 import type { OrderDocument } from "./models/order.schema.js";
 import { TransactionRepository } from "./transaction/transaction.repository.js";
 import { injectable, inject, container } from "tsyringe";
@@ -99,7 +100,7 @@ export class OrderService {
         quantity: item.quantity,
         avgCostPrice: avgCostPrice,
         price: item.price,
-        operatorId: operatorId || "60c72b2f9b1d8b2c8c8b4567",
+        operatorId: operatorId || SYSTEM_ACTOR_ID,
         session,
       });
     }
