@@ -18,6 +18,9 @@ import compression from "compression";
 import { globalLimiter } from "./app/middlewares/rateLimit.middleware.js";
 
 import connectDB from "./app/config/db.js";
+import { connectPostgres, disconnectPostgres } from "./app/shared/database/prisma.js";
+import { disconnectRedis } from "./app/shared/redis/redis.client.js";
+import { prometheusMiddleware, metricsHandler } from "./app/shared/metrics/prometheus.js";
 import healthRouter from "./app/config/health.js";
 import authRoutes from "./app/contexts/identity/auth/auth.route.js";
 import userRoutes from "./app/contexts/identity/user/user.route.js";
@@ -39,6 +42,7 @@ import checkoutRoutes from "./app/contexts/sales/order/checkout/checkout.route.j
 import paymentRoutes from "./app/contexts/sales/order/payment/payment.route.js";
 import shippingRoutes from "./app/contexts/sales/order/shipping/shipping.route.js";
 import transactionRoutes from "./app/contexts/sales/order/transaction/transaction.route.js";
+import returnRoutes from "./app/contexts/sales/order/return/return.route.js";
 import { errorHandler } from "./app/middlewares/errorHandler.middleware.js";
 import passport from "./app/shared/config/passport.js";
 
@@ -53,7 +57,12 @@ app.use(passport.initialize());
 app.set("trust proxy", 1);
 
 if (process.env.NODE_ENV !== "test") {
-  await connectDB(process.env.MONGODB_URI!);
+  if (process.env.DATABASE_URL) {
+    await connectPostgres();
+  }
+  if (process.env.MONGODB_URI) {
+    await connectDB(process.env.MONGODB_URI);
+  }
 }
 
 // ── [1] Logging ───────────────────────────────────────────────────────────────
@@ -108,6 +117,8 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 app.use(compression());
+app.use(prometheusMiddleware);
+app.get("/metrics", metricsHandler);
 
 // ── [5] NoSQL Injection Protection ───────────────────────────────────────────
 
@@ -145,6 +156,7 @@ app.use("/api/checkout", checkoutRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/shipping", shippingRoutes);
 app.use("/api/transactions", transactionRoutes);
+app.use("/api/returns", returnRoutes);
 
 // ── [8] 404 Handler ───────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -179,11 +191,15 @@ if (process.env.NODE_ENV !== "test") {
     server.close(async () => {
       logger.info("HTTP server closed");
       try {
+        await disconnectRedis();
+        await disconnectPostgres();
         const mongoose = (await import("mongoose")).default;
-        await mongoose.connection.close();
-        logger.info("MongoDB connection closed");
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.connection.close();
+          logger.info("MongoDB connection closed");
+        }
       } catch (err) {
-        logger.error({ err: err }, "Error closing MongoDB connection:");
+        logger.error({ err: err }, "Error closing database connections:");
       }
       process.exit(0);
     });
