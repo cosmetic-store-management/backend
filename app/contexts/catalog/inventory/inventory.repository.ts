@@ -215,6 +215,20 @@ export class InventoryRepository {
       .lean();
   }
 
+  findExpiringBatchesDetailed(dateThreshold: Date) {
+    return Batch.find({
+      remainingQty: { $gt: 0 },
+      expiryDate: { $ne: null, $lte: dateThreshold },
+    })
+      .populate({
+        path: "variantId",
+        select: "name sku productId images",
+        populate: { path: "productId", select: "name slug" },
+      })
+      .sort({ expiryDate: 1 })
+      .lean();
+  }
+
   countActiveBatches(variantIds: (string | mongoose.Types.ObjectId)[]) {
     return Batch.countDocuments({
       variantId: { $in: variantIds },

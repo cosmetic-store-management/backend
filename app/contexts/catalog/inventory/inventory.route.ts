@@ -20,6 +20,7 @@ router.post("/goods-receipts", authenticate, requirePermission("products.manage"
 router.post("/stock/adjust", authenticate, requirePermission("products.manage"), validate(AdjustStockSchema), controller.postStockAdjust);
 router.patch("/stock/min-stock", authenticate, requirePermission("products.manage"), validate(UpdateMinStockSchema), controller.patchStockMinStock);
 router.get("/stats", authenticate, requirePermission("products.view"), controller.getStats);
+router.get("/expiring-batches", authenticate, requirePermission("products.view"), controller.getExpiringBatches);
 router.get("/goods-receipts", authenticate, requirePermission("products.view"), controller.getGoodsReceipts);
 router.get("/goods-receipts/:id", authenticate, requirePermission("products.view"), controller.getGoodsReceiptsId);
 router.get("/stocktakes", authenticate, requirePermission("products.view"), controller.getStocktakes);

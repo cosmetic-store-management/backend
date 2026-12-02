@@ -781,7 +781,7 @@ export class ProductService {
       slug: slug,
       brandId: brandId,
       categoryId: categoryId,
-      description: firstRow["Description"] || firstRow["Description"] || "",
+      description: firstRow["Description"] || "",
       isActive: isProductActive,
     };
 
@@ -821,7 +821,7 @@ export class ProductService {
           : row["Discount price"] !== undefined && row["Discount price"] !== ""
             ? Number(row["Discount price"])
             : undefined,
-        stock: Number(row["Stock"] || row["Stock"]) || 0,
+        stock: Number(row["Stock"]) || 0,
         isActive: isVariantActive,
       };
 

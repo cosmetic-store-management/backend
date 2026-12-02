@@ -1,3 +1,4 @@
+import { generateUniqueCode, SYSTEM_ACTOR_ID } from "../../../shared/helpers/crypto-code.js";
 import { sendLowStockAlertEmail } from "../../../shared/email/email.service.js";
 import { badRequest, notFound } from "../../../shared/errors/httpErrors.js";
 import { injectable, inject } from "tsyringe";
@@ -56,13 +57,13 @@ export class InventoryService {
         );
 
         await this.inventoryRepo.createTransactions([{
-          code: `TXRET${Math.floor(100000 + Math.random() * 900000)}`,
+          code: generateUniqueCode("TXRET"),
           productId,
           variantId,
           type: "in",
           qty: quantity,
           price: avgCostPrice || price || 0,
-          creatorId: operatorId || "60c72b2f9b1d8b2c8c8b4567",
+          creatorId: operatorId || SYSTEM_ACTOR_ID,
           date: new Date(),
         }], session);
       } catch (error) {
@@ -75,13 +76,13 @@ export class InventoryService {
         const { variantId, productId, quantity, price, operatorId, session } = payload;
         
         await this.inventoryRepo.createTransactions([{
-          code: `TXOUT${Math.floor(100000 + Math.random() * 900000)}`,
+          code: generateUniqueCode("TXOUT"),
           productId,
           variantId,
           type: "out",
           qty: quantity,
           price: price || 0,
-          creatorId: operatorId || "60c72b2f9b1d8b2c8c8b4567",
+          creatorId: operatorId || SYSTEM_ACTOR_ID,
           date: new Date(),
         }], session);
       } catch (error) {
@@ -851,6 +852,143 @@ export class InventoryService {
 
 
 
+
+  restockFromReturn = async (payload: {
+    productId: string;
+    variantId: string;
+    quantity: number;
+    condition: "resellable" | "damaged";
+    batchId?: string | null;
+    unitPrice?: number;
+    operatorId: string;
+  }) => {
+    const { productId, variantId, quantity, condition, batchId, unitPrice, operatorId } = payload;
+
+    if (condition === "damaged") {
+      // Hàng lỗi/hư hỏng: ghi nhận adjustment = 0, không cộng lại tồn bán được
+      await this.inventoryRepo.createTransactions([
+        {
+          code: generateUniqueCode("TXDMG"),
+          productId,
+          variantId,
+          type: "adjustment",
+          qty: 0,
+          price: unitPrice || 0,
+          creatorId: operatorId,
+          date: new Date(),
+        },
+      ]);
+      return { restocked: false, condition };
+    }
+
+    // Hàng đạt chuẩn bán lại: hoàn về đúng lô nếu có batchId, ngược lại tạo lô hoàn mới
+    if (batchId) {
+      const existingBatch = await this.inventoryRepo.findBatchById(batchId);
+      if (existingBatch) {
+        await this.inventoryRepo.updateBatch(batchId, {
+          $inc: { remainingQty: quantity },
+        });
+      } else {
+        await this.inventoryRepo.createBatch({
+          variantId,
+          goodsReceiptId: null,
+          importPrice: unitPrice || 0,
+          originalQty: quantity,
+          remainingQty: quantity,
+        });
+      }
+    } else {
+      await this.inventoryRepo.createBatch({
+        variantId,
+        goodsReceiptId: null,
+        importPrice: unitPrice || 0,
+        originalQty: quantity,
+        remainingQty: quantity,
+      });
+    }
+
+    const variant = await this.inventoryRepo.findVariantById(variantId);
+    if (variant) {
+      variant.stock = (variant.stock || 0) + quantity;
+      await variant.save();
+    }
+
+    await this.inventoryRepo.createTransactions([
+      {
+        code: generateUniqueCode("TXRMA"),
+        productId,
+        variantId,
+        type: "in",
+        qty: quantity,
+        price: unitPrice || 0,
+        creatorId: operatorId,
+        date: new Date(),
+      },
+    ]);
+
+    return { restocked: true, condition, quantity };
+  };
+
+  getExpiringBatchesAlert = async (days: number = 90) => {
+    const safeDays = Math.min(Math.max(Number(days) || 90, 1), 365);
+    const now = new Date();
+    const threshold = new Date(now.getTime() + safeDays * 24 * 60 * 60 * 1000);
+    const batches = await this.inventoryRepo.findExpiringBatchesDetailed(threshold);
+
+    const summary = {
+      expired: 0,
+      critical30d: 0,
+      warning60d: 0,
+      notice90d: 0,
+      totalBatches: batches.length,
+      totalAtRiskQty: 0,
+      totalAtRiskValue: 0,
+    };
+
+    const items = batches.map((b: any) => {
+      const expiryDate = new Date(b.expiryDate);
+      const daysRemaining = Math.ceil(
+        (expiryDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
+      );
+
+      let severity: "expired" | "critical_30d" | "warning_60d" | "notice_90d";
+      if (daysRemaining <= 0) {
+        severity = "expired";
+        summary.expired += 1;
+      } else if (daysRemaining <= 30) {
+        severity = "critical_30d";
+        summary.critical30d += 1;
+      } else if (daysRemaining <= 60) {
+        severity = "warning_60d";
+        summary.warning60d += 1;
+      } else {
+        severity = "notice_90d";
+        summary.notice90d += 1;
+      }
+
+      const atRiskValue = (b.remainingQty || 0) * (b.importPrice || 0);
+      summary.totalAtRiskQty += b.remainingQty || 0;
+      summary.totalAtRiskValue += atRiskValue;
+
+      return {
+        _id: b._id,
+        batchCode: b.batchCode || "",
+        variantId: b.variantId?._id || b.variantId,
+        variantName: b.variantId?.name || "",
+        sku: b.variantId?.sku || "",
+        productName: b.variantId?.productId?.name || "",
+        productSlug: b.variantId?.productId?.slug || "",
+        remainingQty: b.remainingQty,
+        importPrice: b.importPrice,
+        atRiskValue,
+        expiryDate: b.expiryDate,
+        daysRemaining,
+        severity,
+      };
+    });
+
+    return { daysWindow: safeDays, summary, items };
+  };
 
   checkAndTriggerLowStockAlert = async (variant: any) => {
   if (!variant || variant.stock > variant.minStock) return;

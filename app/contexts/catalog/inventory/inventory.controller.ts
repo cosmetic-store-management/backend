@@ -195,6 +195,12 @@ export class InventoryController {
     return response.success(res, result as any);
   });
 
+  getExpiringBatches = catchAsync(async (req, res) => {
+    const days = Number(req.query.days) || 90;
+    const result = await this.inventoryService.getExpiringBatchesAlert(days);
+    return response.success(res, result);
+  });
+
   postStocktakes = catchAsync(async (req, res) => {
     const stocktake = await this.inventoryService.createStocktake(req.user!, req.body);
     await this.auditService.logAction(
