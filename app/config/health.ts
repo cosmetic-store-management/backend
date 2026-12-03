@@ -1,19 +1,38 @@
 import { Router } from "express";
-import mongoose from "mongoose";
 import os from "os";
+import { prisma } from "../shared/database/prisma.js";
+import { getRedisClient } from "../shared/redis/redis.client.js";
 
 const router = Router();
 
-router.get("/", (_req, res) => {
-  const dbState = mongoose.connection.readyState;
-  const dbStatus = dbState === 1 ? "connected" : "disconnected";
-  const isHealthy = dbState === 1;
+router.get("/live", (_req, res) => {
+  res.status(200).json({ status: "ok", uptime: Math.floor(process.uptime()) });
+});
 
+router.get("/", async (_req, res) => {
+  let dbStatus: "connected" | "disconnected" = "disconnected";
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    dbStatus = "connected";
+  } catch {
+    dbStatus = "disconnected";
+  }
+
+  let redisStatus: "connected" | "disabled" | "disconnected" = "disabled";
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      await redis.ping();
+      redisStatus = "connected";
+    } catch {
+      redisStatus = "disconnected";
+    }
+  }
+
+  const isHealthy = dbStatus === "connected";
   const memTotal = os.totalmem();
   const memFree = os.freemem();
   const memUsedPct = Math.round(((memTotal - memFree) / memTotal) * 100);
-
-  // Memory warning: degrade if >90% used
   const memHealthy = memUsedPct < 90;
   const overall = isHealthy && memHealthy ? "ok" : "degraded";
 
@@ -24,6 +43,7 @@ router.get("/", (_req, res) => {
     version: process.env.npm_package_version ?? "unknown",
     services: {
       database: dbStatus,
+      redis: redisStatus,
       memory: {
         status: memHealthy ? "ok" : "high",
         usedPct: memUsedPct,

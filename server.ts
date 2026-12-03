@@ -12,7 +12,6 @@ validateEnv();
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import mongoSanitize from "express-mongo-sanitize";
 import morgan from "morgan";
 import compression from "compression";
 import { globalLimiter } from "./app/middlewares/rate-limit.middleware.js";
@@ -114,16 +113,7 @@ app.use(compression());
 app.use(prometheusMiddleware);
 app.get("/metrics", metricsHandler);
 
-// ── [5] NoSQL Injection Protection ───────────────────────────────────────────
-
-app.use((req, _res, next) => {
-  (["body", "params"] as const).forEach((key) => {
-    if (req[key]) req[key] = mongoSanitize.sanitize(req[key]);
-  });
-  next();
-});
-
-// ── [7] Routes ────────────────────────────────────────────────────────────────
+// ── [5] Routes ────────────────────────────────────────────────────────────────
 
 app.get("/", (_req, res) => {
   res.json({ success: true, message: "Backend is running", env: NODE_ENV });
@@ -165,19 +155,12 @@ app.use((req, res) => {
 // ── [9] Global Error Handler ──────────────────────────────────────────────────
 app.use(errorHandler);
 
-import { startOrderCron } from "./app/contexts/sales/order/order.cron.js";
-import "./app/contexts/sales/cart/cart.cron.js";
-import { startAuditLogArchiverCron } from "./app/contexts/identity/audit-log/audit-log.cron.js";
 import { logger } from "./app/shared/logger/index.js";
 
 if (process.env.NODE_ENV !== "test") {
   const server = app.listen(PORT, () => {
     logger.info(`🚀 Server running at http://localhost:${PORT} [${NODE_ENV}]`);
   });
-
-  // Start cron jobs
-  startOrderCron();
-  startAuditLogArchiverCron();
 
   // ── [11] Graceful Shutdown ────────────────────────────────────────────────────
   const gracefulShutdown = (signal: string): void => {
