@@ -15,9 +15,8 @@ import helmet from "helmet";
 import mongoSanitize from "express-mongo-sanitize";
 import morgan from "morgan";
 import compression from "compression";
-import { globalLimiter } from "./app/middlewares/rateLimit.middleware.js";
+import { globalLimiter } from "./app/middlewares/rate-limit.middleware.js";
 
-import connectDB from "./app/config/db.js";
 import { connectPostgres, disconnectPostgres } from "./app/shared/database/prisma.js";
 import { disconnectRedis } from "./app/shared/redis/redis.client.js";
 import { prometheusMiddleware, metricsHandler } from "./app/shared/metrics/prometheus.js";
@@ -43,7 +42,7 @@ import paymentRoutes from "./app/contexts/sales/order/payment/payment.route.js";
 import shippingRoutes from "./app/contexts/sales/order/shipping/shipping.route.js";
 import transactionRoutes from "./app/contexts/sales/order/transaction/transaction.route.js";
 import returnRoutes from "./app/contexts/sales/order/return/return.route.js";
-import { errorHandler } from "./app/middlewares/errorHandler.middleware.js";
+import { errorHandler } from "./app/middlewares/error-handler.middleware.js";
 import passport from "./app/shared/config/passport.js";
 
 const app = express();
@@ -57,12 +56,7 @@ app.use(passport.initialize());
 app.set("trust proxy", 1);
 
 if (process.env.NODE_ENV !== "test") {
-  if (process.env.DATABASE_URL) {
-    await connectPostgres();
-  }
-  if (process.env.MONGODB_URI) {
-    await connectDB(process.env.MONGODB_URI);
-  }
+  await connectPostgres();
 }
 
 // ── [1] Logging ───────────────────────────────────────────────────────────────
@@ -193,11 +187,6 @@ if (process.env.NODE_ENV !== "test") {
       try {
         await disconnectRedis();
         await disconnectPostgres();
-        const mongoose = (await import("mongoose")).default;
-        if (mongoose.connection.readyState !== 0) {
-          await mongoose.connection.close();
-          logger.info("MongoDB connection closed");
-        }
       } catch (err) {
         logger.error({ err: err }, "Error closing database connections:");
       }

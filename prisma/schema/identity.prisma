@@ -1,0 +1,109 @@
+// ============================================================================
+// IDENTITY CONTEXT (Users, Auth OTP, Loyalty Points, HR Shift/Payroll, Audit)
+// ============================================================================
+
+enum UserRole {
+  customer
+  staff
+  manager
+  owner
+  admin
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String?
+  phone        String?
+  avatar       String?
+  role         UserRole @default(customer)
+  isActive     Boolean  @default(true)
+  points       Int      @default(0)
+  tier         String   @default("bronze")
+  googleId     String?  @unique
+  facebookId   String?  @unique
+  branchId     String?  // Reserved for Phase 2 Multi-Branch
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  orders           Order[]         @relation("CustomerOrders")
+  createdOrders    Order[]         @relation("CreatorOrders")
+  cart             Cart?
+  reviews          Review[]
+  pointHistories   PointHistory[]
+  auditLogs        AuditLog[]
+  shiftSchedules   ShiftSchedule[]
+  returnRequests   ReturnRequest[] @relation("CustomerReturns")
+  processedReturns ReturnRequest[] @relation("ProcessorReturns")
+
+  @@index([role, isActive])
+  @@index([branchId])
+}
+
+model OtpCode {
+  id        String   @id @default(uuid())
+  email     String
+  code      String
+  purpose   String   @default("reset_password")
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email, purpose, expiresAt])
+}
+
+model PointHistory {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  points    Int
+  type      String   // earn | redeem | adjust | expire
+  reason    String
+  orderId   String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model ShiftSchedule {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchId  String?
+  date      DateTime
+  startTime String
+  endTime   String
+  status    String   @default("scheduled")
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, date])
+}
+
+model PayrollPeriod {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  startDate   DateTime
+  endDate     DateTime
+  status      String   @default("draft") // draft | approved | paid
+  totalAmount Decimal  @default(0) @db.Decimal(14, 2)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName  String
+  action    String
+  module    String
+  detail    String
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  @@index([module, createdAt])
+  @@index([userId, createdAt])
+}

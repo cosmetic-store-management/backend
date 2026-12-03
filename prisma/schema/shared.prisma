@@ -1,0 +1,20 @@
+// ============================================================================
+// SHARED CONTEXT (Settings, Uploads)
+// ============================================================================
+
+model Setting {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model Upload {
+  id        String   @id @default(uuid())
+  filename  String   @unique
+  url       String   @default("")
+  mimeType  String
+  sizeBytes Int
+  data      Bytes?
+  createdAt DateTime @default(now())
+}

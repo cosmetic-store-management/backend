@@ -91,5 +91,8 @@
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
   },
-  "type": "module"
+  "type": "module",
+  "prisma": {
+    "schema": "prisma/schema"
+  }
 }

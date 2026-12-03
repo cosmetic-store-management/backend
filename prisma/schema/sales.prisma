@@ -1,0 +1,224 @@
+// ============================================================================
+// SALES & PAYMENT CONTEXT (ACID Orders, Payment Transactions, RMA Returns, Vouchers)
+// ============================================================================
+
+enum OrderStatus {
+  pending
+  processing
+  shipping
+  completed
+  cancelled
+  return_pending
+  returned
+}
+
+enum PaymentMethod {
+  cod
+  stripe
+  vietqr
+  cash
+  pos_card
+  transfer
+  bank
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  failed
+  refund_pending
+  refunded
+}
+
+model Cart {
+  id        String     @id @default(uuid())
+  userId    String     @unique
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+  updatedAt DateTime   @updatedAt
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variantId String
+  variant   Variant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  quantity  Int      @default(1)
+  createdAt DateTime @default(now())
+
+  @@unique([cartId, variantId])
+}
+
+model Order {
+  id                 String        @id @default(uuid())
+  code               String        @unique
+  userId             String?
+  user               User?         @relation("CustomerOrders", fields: [userId], references: [id], onDelete: SetNull)
+  creatorId          String?
+  creator            User?         @relation("CreatorOrders", fields: [creatorId], references: [id], onDelete: SetNull)
+  branchId           String?       // Reserved for Phase 2 Multi-Branch
+  channel            String        @default("online") // online | pos
+  receiverName       String
+  phone              String
+  province           String
+  district           String
+  ward               String
+  street             String
+  orderStatus        OrderStatus   @default(pending)
+  paymentMethod      PaymentMethod
+  paymentStatus      PaymentStatus @default(pending)
+  subtotal           Decimal       @db.Decimal(14, 2)
+  shippingFee        Decimal       @default(0) @db.Decimal(14, 2)
+  voucherCode        String        @default("")
+  discountAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  tierDiscountAmount Decimal       @default(0) @db.Decimal(14, 2)
+  totalAmount        Decimal       @db.Decimal(14, 2)
+  totalCost          Decimal       @default(0) @db.Decimal(14, 2)
+  idempotencyKey     String?       @unique
+  note               String        @default("")
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  items               OrderItem[]
+  paymentTransactions PaymentTransaction[]
+  activities          OrderActivity[]
+  returnRequests      ReturnRequest[]
+
+  @@index([userId, createdAt])
+  @@index([orderStatus, completedAt])
+  @@index([channel, createdAt])
+}
+
+model OrderItem {
+  id             String  @id @default(uuid())
+  orderId        String
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String
+  variantId      String
+  variant        Variant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  productName    String
+  variantName    String
+  imageUrl       String  @default("")
+  price          Decimal @db.Decimal(14, 2)
+  quantity       Int
+  lineTotal      Decimal @db.Decimal(14, 2)
+  costPriceTotal Decimal @default(0) @db.Decimal(14, 2)
+
+  @@index([orderId])
+  @@index([variantId])
+}
+
+model PaymentTransaction {
+  id                    String   @id @default(uuid())
+  orderId               String
+  order                 Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentMethod         String
+  providerTransactionId String   @unique
+  amount                Decimal  @db.Decimal(14, 2)
+  currency              String   @default("VND")
+  type                  String   @default("charge") // charge | refund
+  status                String   @default("pending") // pending | success | failed | refunded
+  metaData              Json?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([orderId, type, status])
+}
+
+model OrderActivity {
+  id        String   @id @default(uuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  actorName String
+  action    String
+  detail    String
+  createdAt DateTime @default(now())
+
+  @@index([orderId, createdAt])
+}
+
+enum ReturnStatus {
+  pending
+  approved
+  rejected
+  received
+  refunded
+}
+
+model ReturnRequest {
+  id                String       @id @default(uuid())
+  code              String       @unique
+  orderId           String
+  order             Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  userId            String?
+  user              User?        @relation("CustomerReturns", fields: [userId], references: [id], onDelete: SetNull)
+  processedById     String?
+  processedBy       User?        @relation("ProcessorReturns", fields: [processedById], references: [id], onDelete: SetNull)
+  branchId          String?
+  channel           String       @default("online")
+  status            ReturnStatus @default(pending)
+  reason            String
+  images            String[]     @default([])
+  totalRefundAmount Decimal      @db.Decimal(14, 2)
+  refundMethod      String       @default("transfer")
+  rejectReason      String?
+  approvedAt        DateTime?
+  receivedAt        DateTime?
+  refundedAt        DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  items ReturnItem[]
+
+  @@index([orderId, status])
+  @@index([status, createdAt])
+}
+
+model ReturnItem {
+  id              String        @id @default(uuid())
+  returnRequestId String
+  returnRequest   ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
+  variantId       String
+  variant         Variant       @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  batchId         String?
+  batch           Batch?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  productName     String
+  variantName     String
+  quantity        Int
+  unitPrice       Decimal       @db.Decimal(14, 2)
+  refundAmount    Decimal       @db.Decimal(14, 2)
+  condition       String        @default("resellable") // resellable | damaged
+}
+
+model Voucher {
+  id                String               @id @default(uuid())
+  code              String               @unique
+  discountType      String               // percentage | fixed
+  discountValue     Decimal              @db.Decimal(14, 2)
+  minOrderValue     Decimal              @default(0) @db.Decimal(14, 2)
+  maxDiscountAmount Decimal?             @db.Decimal(14, 2)
+  usageLimit        Int                  @default(0)
+  usedCount         Int                  @default(0)
+  startDate         DateTime
+  endDate           DateTime
+  isActive          Boolean              @default(true)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  reservations      VoucherReservation[]
+}
+
+model VoucherReservation {
+  id        String   @id @default(uuid())
+  voucherId String
+  voucher   Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  userId    String
+  orderCode String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([voucherId, expiresAt])
+}
