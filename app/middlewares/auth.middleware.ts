@@ -154,5 +154,3 @@ export const isAuthenticated = authorize(
   "staff",
   "customer",
 );
-
-// Alias giữ backward compat (có thể xóa sau khi refactor controllers)
