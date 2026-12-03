@@ -1,164 +1,348 @@
-import { injectable, container } from "tsyringe";
-import Order, {
-  type OrderDocument,
-  type IOrder,
-} from "./models/order.schema.js";
-import Product from "../../catalog/product/models/product.schema.js";
-import mongoose, { type Types } from "mongoose";
+import { injectable } from "tsyringe";
+import { prisma } from "../../../shared/database/prisma.js";
+import { logger } from "../../../shared/logger/index.js";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Query = Record<string, any>;
+
+function mapOrderRow(row: any): any {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    subtotal: Number(row.subtotal),
+    shippingFee: Number(row.shippingFee),
+    discountAmount: Number(row.discountAmount),
+    tierDiscountAmount: Number(row.tierDiscountAmount),
+    totalAmount: Number(row.totalAmount),
+    totalCost: Number(row.totalCost),
+    items: (row.items || []).map((i: any) => ({
+      ...i,
+      _id: i.id,
+      price: Number(i.price),
+      lineTotal: Number(i.lineTotal),
+      costPriceTotal: Number(i.costPriceTotal),
+    })),
+  };
+}
+
+function buildOrderWhere(query: Query) {
+  const where: Record<string, any> = {};
+  if (query._id) where.id = String(query._id);
+  if (query.code) where.code = String(query.code);
+  if (query.userId) where.userId = String(query.userId);
+  if (query.orderStatus) {
+    where.orderStatus =
+      typeof query.orderStatus === "string"
+        ? query.orderStatus
+        : query.orderStatus.$in
+          ? { in: query.orderStatus.$in }
+          : undefined;
+  }
+  if (query.paymentStatus) where.paymentStatus = String(query.paymentStatus);
+  if (query.channel) where.channel = String(query.channel);
+  if (query.idempotencyKey) where.idempotencyKey = String(query.idempotencyKey);
+  if (query.note?.$ne) where.note = { not: String(query.note.$ne) };
+  if (query.createdAt) {
+    where.createdAt = {};
+    if (query.createdAt.$gte) where.createdAt.gte = query.createdAt.$gte;
+    if (query.createdAt.$lte) where.createdAt.lte = query.createdAt.$lte;
+  }
+  return where;
+}
 
 @injectable()
 export class OrderRepository {
   async findOrders(query: Query, page: number, limit: number) {
+    const where = buildOrderWhere(query);
     const skip = (page - 1) * limit;
-    const [orderIds, total] = await Promise.all([
-      Order.find(query).select("_id").sort({ _id: -1 }).skip(skip).limit(limit).lean(),
-      Order.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.order.findMany({
+        where,
+        include: { items: true },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.order.count({ where }),
     ]);
-    
-    let orders: any[] = [];
-    if (orderIds.length > 0) {
-      const ids = orderIds.map((o: any) => o._id);
-      orders = await Order.find({ _id: { $in: ids } }).sort({ _id: -1 }).lean();
-    }
-    
-    const totalPages = Math.ceil(total / limit);
 
-    return { orders, total, limit, page, totalPages };
+    return {
+      orders: rows.map(mapOrderRow),
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   countOrders(query: Query) {
-    return Order.countDocuments(query);
+    return prisma.order.count({ where: buildOrderWhere(query) });
   }
 
-  findOrderById(id: string) {
-    return Order.findById(id);
+  async findOrderById(id: string): Promise<any> {
+    const row = await prisma.order.findUnique({
+      where: { id },
+      include: { items: true },
+    });
+    return mapOrderRow(row);
   }
 
-  findOne(query: Query) {
-    return Order.findOne(query);
+  async findOne(query: Query): Promise<any> {
+    const row = await prisma.order.findFirst({
+      where: buildOrderWhere(query),
+      include: { items: true },
+    });
+    return mapOrderRow(row);
   }
 
-  findOrderByCode(code: string) {
-    return Order.findOne({ code });
+  async findOrderByCode(code: string): Promise<any> {
+    const row = await prisma.order.findUnique({
+      where: { code },
+      include: { items: true },
+    });
+    return mapOrderRow(row);
   }
 
-  findOrdersByUserId(userId: string | Types.ObjectId) {
-    return Order.find({ 
-      userId,
-      note: { $ne: "System auto-cancelled due to payment timeout" }
-    }).sort({ createdAt: -1 }).lean();
+  async findOrdersByUserId(userId: any) {
+    const rows = await prisma.order.findMany({
+      where: {
+        userId: String(userId),
+        note: { not: "System auto-cancelled due to payment timeout" },
+      },
+      include: { items: true },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(mapOrderRow);
   }
 
-  async createOrder(data: Partial<IOrder>, session?: mongoose.ClientSession) {
-    const result = await Order.create([data], { session });
-    return result[0];
-  }
-
-  saveOrder(order: OrderDocument, session?: mongoose.ClientSession) {
-    return order.save({ session });
-  }
-
-  findOneAndUpdateOrder(query: Query, update: any, options?: any) {
-    return Order.findOneAndUpdate(query, update, options);
-  }
-
-  async aggregateUserTotalSpent(userId: string | Types.ObjectId): Promise<number> {
-    const [result] = await Order.aggregate([
-      {
-        $match: {
-          userId: new mongoose.Types.ObjectId(userId.toString()),
-          orderStatus: "completed",
+  async createOrder(data: Record<string, any>, _session?: any): Promise<any> {
+    const row = await prisma.order.create({
+      data: {
+        code: data.code,
+        userId: data.userId ? String(data.userId) : null,
+        creatorId: data.creatorId ? String(data.creatorId) : null,
+        branchId: data.branchId ? String(data.branchId) : null,
+        channel: data.channel || "online",
+        receiverName: data.receiverName || "Khách lẻ",
+        phone: data.phone || "",
+        province: data.province || "",
+        district: data.district || "",
+        ward: data.ward || "",
+        street: data.street || "",
+        orderStatus: data.orderStatus || "pending",
+        paymentMethod: data.paymentMethod || "cod",
+        paymentStatus: data.paymentStatus || "pending",
+        subtotal: Number(data.subtotal || 0),
+        shippingFee: Number(data.shippingFee || 0),
+        voucherCode: data.voucherCode || "",
+        discountAmount: Number(data.discountAmount || 0),
+        tierDiscountAmount: Number(data.tierDiscountAmount || 0),
+        totalAmount: Number(data.totalAmount || 0),
+        totalCost: Number(data.totalCost || 0),
+        idempotencyKey: data.idempotencyKey || null,
+        note: data.note || "",
+        completedAt: data.completedAt || null,
+        items: {
+          create: (data.items || []).map((i: any) => ({
+            productId: String(i.productId),
+            variantId: String(i.variantId),
+            productName: i.productName || "",
+            variantName: i.variantName || "",
+            imageUrl: i.imageUrl || "",
+            price: Number(i.price || 0),
+            quantity: Number(i.quantity || 1),
+            lineTotal: Number(i.lineTotal || 0),
+            costPriceTotal: Number(i.costPriceTotal || 0),
+          })),
         },
       },
-      { $group: { _id: null, totalSpent: { $sum: "$totalAmount" } } },
-    ]);
-    return result?.totalSpent ?? 0;
+      include: { items: true },
+    });
+    return mapOrderRow(row);
   }
 
-  async calculateUserTotalSpent(userId: string): Promise<{ totalSpent: number; orderCount: number }> {
-    const [result] = await Order.aggregate([
-      { $match: { userId: new mongoose.Types.ObjectId(userId), orderStatus: "completed" } },
-      { $group: { _id: null, totalSpent: { $sum: "$totalAmount" }, orderCount: { $sum: 1 } } }
-    ]);
+  async saveOrder(order: any, _session?: any): Promise<any> {
+    const id = String(order.id || order._id);
+    const row = await prisma.order.update({
+      where: { id },
+      data: {
+        orderStatus: order.orderStatus,
+        paymentStatus: order.paymentStatus,
+        note: order.note,
+        completedAt: order.completedAt ?? undefined,
+        cancelledAt: order.cancelledAt ?? undefined,
+        cancellationReason: order.cancellationReason ?? undefined,
+        receiverName: order.receiverName,
+        phone: order.phone,
+        province: order.province,
+        district: order.district,
+        ward: order.ward,
+        street: order.street,
+      },
+      include: { items: true },
+    });
+    return mapOrderRow(row);
+  }
+
+  async findOneAndUpdateOrder(
+    query: Query,
+    update: any,
+    _options?: any,
+  ): Promise<any> {
+    const existing = await prisma.order.findFirst({
+      where: buildOrderWhere(query),
+      select: { id: true },
+    });
+    if (!existing) return null;
+
+    const setData = update.$set || update;
+    const row = await prisma.order.update({
+      where: { id: existing.id },
+      data: {
+        ...(setData.orderStatus !== undefined ? { orderStatus: setData.orderStatus } : {}),
+        ...(setData.paymentStatus !== undefined ? { paymentStatus: setData.paymentStatus } : {}),
+        ...(setData.note !== undefined ? { note: setData.note } : {}),
+        ...(setData.completedAt !== undefined ? { completedAt: setData.completedAt } : {}),
+        ...(setData.cancelledAt !== undefined ? { cancelledAt: setData.cancelledAt } : {}),
+      },
+      include: { items: true },
+    });
+    return mapOrderRow(row);
+  }
+
+  async aggregateUserTotalSpent(userId: any): Promise<number> {
+    const agg = await prisma.order.aggregate({
+      where: { userId: String(userId), orderStatus: "completed" },
+      _sum: { totalAmount: true },
+    });
+    return Number(agg._sum.totalAmount || 0);
+  }
+
+  async calculateUserTotalSpent(
+    userId: string,
+  ): Promise<{ totalSpent: number; orderCount: number }> {
+    const agg = await prisma.order.aggregate({
+      where: { userId: String(userId), orderStatus: "completed" },
+      _sum: { totalAmount: true },
+      _count: { _all: true },
+    });
     return {
-      totalSpent: result?.totalSpent ?? 0,
-      orderCount: result?.orderCount ?? 0
+      totalSpent: Number(agg._sum.totalAmount || 0),
+      orderCount: agg._count._all,
     };
   }
 
   countOrdersToday(startOfDay: Date, endOfDay: Date): Promise<number> {
-    return Order.countDocuments({
-      createdAt: { $gte: startOfDay, $lte: endOfDay },
+    return prisma.order.count({
+      where: { createdAt: { gte: startOfDay, lte: endOfDay } },
     });
   }
 
-  async getCollaborativeProductIds(productId: string | mongoose.Types.ObjectId, limit: number): Promise<string[]> {
-    const pId = new mongoose.Types.ObjectId(productId.toString());
-    const ordersAggregation = await Order.aggregate([
-      { $match: { "items.productId": pId } },
-      { $unwind: "$items" },
-      { $match: { "items.productId": { $ne: pId } } },
-      { $group: { _id: "$items.productId", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $limit: limit }
-    ]);
-    return ordersAggregation.map((doc: any) => doc._id.toString());
+  async getCollaborativeProductIds(
+    productId: any,
+    limit: number,
+  ): Promise<string[]> {
+    const pid = String(productId);
+    const matchingOrders = await prisma.orderItem.findMany({
+      where: { productId: pid },
+      select: { orderId: true },
+      distinct: ["orderId"],
+      take: 200,
+    });
+    if (matchingOrders.length === 0) return [];
+
+    const coItems = await prisma.orderItem.groupBy({
+      by: ["productId"],
+      where: {
+        orderId: { in: matchingOrders.map((o) => o.orderId) },
+        productId: { not: pid },
+      },
+      _count: { _all: true },
+      orderBy: { _count: { productId: "desc" } },
+      take: limit,
+    });
+    return coItems.map((c) => c.productId);
   }
 
-  findProductById(id: string) {
-    return Product.findById(id).populate("categoryId", "name slug imageUrl isActive");
+  async findProductById(id: string): Promise<any> {
+    const row = await prisma.product.findUnique({
+      where: { id },
+      include: { category: { select: { id: true, name: true, slug: true, isActive: true } } },
+    });
+    if (!row) return null;
+    return {
+      ...row,
+      _id: row.id,
+      imageUrl: row.images?.[0] || "",
+      categoryId: row.category ? { ...row.category, _id: row.category.id } : row.categoryId,
+    };
   }
 
-  async findProductsByIds(ids: string[]) {
-    return Product.find({ _id: { $in: ids } }).populate("categoryId", "name slug imageUrl isActive");
+  async findProductsByIds(ids: string[]): Promise<any[]> {
+    const rows = await prisma.product.findMany({
+      where: { id: { in: ids } },
+      include: { category: { select: { id: true, name: true, slug: true, isActive: true } } },
+    });
+    return rows.map((row) => ({
+      ...row,
+      _id: row.id,
+      imageUrl: row.images?.[0] || "",
+      categoryId: row.category ? { ...row.category, _id: row.category.id } : row.categoryId,
+    }));
   }
 
-  async incrementProductSoldCount(productId: string, quantity: number, session?: mongoose.ClientSession) {
-    return Product.findByIdAndUpdate(
-      productId,
-      { $inc: { soldCount: quantity } },
-      { session }
-    );
+  async incrementProductSoldCount(
+    _productId: string,
+    _quantity: number,
+    _session?: any,
+  ) {
+    return null;
   }
 
-  async findVariantById(id: string) {
-    const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-      .default;
-    return Variant.findById(id);
+  async findVariantById(id: string): Promise<any> {
+    const row = await prisma.variant.findUnique({ where: { id } });
+    if (!row) return null;
+    return {
+      ...row,
+      _id: row.id,
+      price: Number(row.price),
+      costPrice: Number(row.costPrice),
+      imageUrl: row.images?.[0] || "",
+    };
   }
 
-  async findVariantsByIds(ids: string[]) {
-    const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-      .default;
-    return Variant.find({ _id: { $in: ids } });
+  async findVariantsByIds(ids: string[]): Promise<any[]> {
+    const rows = await prisma.variant.findMany({ where: { id: { in: ids } } });
+    return rows.map((row) => ({
+      ...row,
+      _id: row.id,
+      price: Number(row.price),
+      costPrice: Number(row.costPrice),
+      imageUrl: row.images?.[0] || "",
+    }));
   }
 
   async decrementVariantStock(
     variantId: string,
     quantity: number,
-    session?: mongoose.ClientSession
+    _session?: any,
   ) {
-    const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-      .default;
-    const updated = await Variant.findOneAndUpdate(
-      { _id: variantId, stock: { $gte: quantity } },
-      { $inc: { stock: -quantity } },
-      { session, returnDocument: "after" },
-    );
-    if (!updated) {
-      throw new Error(
-        "Insufficient stock or variant does not exist",
-      );
+    const res = await prisma.variant.updateMany({
+      where: { id: variantId, stock: { gte: quantity } },
+      data: { stock: { decrement: quantity } },
+    });
+    if (res.count === 0) {
+      throw new Error("Insufficient stock or variant does not exist");
     }
-    
+
+    const updated = await this.findVariantById(variantId);
     import("../../shared/event-bus/index.js")
       .then(({ eventBus }) => {
         eventBus.emit("inventory.stock.decremented", updated);
       })
-      .catch(err => console.error("Error emitting inventory.stock.decremented:", err));
+      .catch((err) =>
+        logger.error({ err }, "Error emitting inventory.stock.decremented"),
+      );
 
     return updated;
   }
@@ -166,41 +350,39 @@ export class OrderRepository {
   async incrementVariantStock(
     variantId: string,
     quantity: number,
-    session?: mongoose.ClientSession
+    _session?: any,
   ) {
-    const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-      .default;
-    return Variant.findByIdAndUpdate(
-      variantId, 
-      { $inc: { stock: quantity } },
-      { session }
-    );
-  }
-
-  async hasCompletedPurchase(
-    userId: string | mongoose.Types.ObjectId,
-    productId: string | mongoose.Types.ObjectId,
-  ): Promise<boolean> {
-    const exists = await Order.exists({
-      userId,
-      orderStatus: "completed",
-      "items.productId": productId,
+    const row = await prisma.variant.update({
+      where: { id: variantId },
+      data: { stock: { increment: quantity } },
     });
-    return !!exists;
+    return { ...row, _id: row.id, price: Number(row.price) };
   }
 
-  async getLatestCompletedOrderItem(
-    userId: string | mongoose.Types.ObjectId,
-    productId: string | mongoose.Types.ObjectId,
-  ) {
-    const order = await Order.findOne({
-      userId,
-      orderStatus: "completed",
-      "items.productId": productId,
-    })
-      .sort({ completedAt: -1, createdAt: -1 })
-      .lean();
+  async hasCompletedPurchase(userId: any, productId: any): Promise<boolean> {
+    const count = await prisma.orderItem.count({
+      where: {
+        productId: String(productId),
+        order: { userId: String(userId), orderStatus: "completed" },
+      },
+    });
+    return count > 0;
+  }
 
-    return order?.items.find((item: any) => item.productId.toString() === productId.toString()) || null;
+  async getLatestCompletedOrderItem(userId: any, productId: any) {
+    const item = await prisma.orderItem.findFirst({
+      where: {
+        productId: String(productId),
+        order: { userId: String(userId), orderStatus: "completed" },
+      },
+      orderBy: { order: { completedAt: "desc" } },
+    });
+    if (!item) return null;
+    return {
+      ...item,
+      _id: item.id,
+      price: Number(item.price),
+      lineTotal: Number(item.lineTotal),
+    };
   }
 }

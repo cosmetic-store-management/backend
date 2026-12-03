@@ -363,8 +363,8 @@ export class ReviewService {
   if (!review.likes) review.likes = [];
   if (!review.dislikes) review.dislikes = [];
 
-  const likedIndex = review.likes.findIndex((id) => id.toString() === userId);
-  const dislikedIndex = review.dislikes.findIndex((id) => id.toString() === userId);
+  const likedIndex = review.likes.findIndex((id: any) => id.toString() === userId);
+  const dislikedIndex = review.dislikes.findIndex((id: any) => id.toString() === userId);
 
   if (likedIndex >= 0) {
     // Unlike
@@ -393,8 +393,8 @@ export class ReviewService {
   if (!review.likes) review.likes = [];
   if (!review.dislikes) review.dislikes = [];
 
-  const likedIndex = review.likes.findIndex((id) => id.toString() === userId);
-  const dislikedIndex = review.dislikes.findIndex((id) => id.toString() === userId);
+  const likedIndex = review.likes.findIndex((id: any) => id.toString() === userId);
+  const dislikedIndex = review.dislikes.findIndex((id: any) => id.toString() === userId);
 
   if (dislikedIndex >= 0) {
     // Remove dislike

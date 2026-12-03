@@ -9,7 +9,6 @@ export class ReturnRepository {
       data: {
         code: data.code,
         orderId: String(data.orderId),
-        orderCode: data.orderCode,
         userId: data.userId ? String(data.userId) : null,
         branchId: data.branchId ? String(data.branchId) : null,
         channel: data.channel || "online",
@@ -20,7 +19,6 @@ export class ReturnRepository {
         refundMethod: data.refundMethod || "transfer",
         items: {
           create: (data.items || []).map((item: any) => ({
-            productId: String(item.productId),
             variantId: String(item.variantId),
             batchId: item.batchId ? String(item.batchId) : null,
             productName: item.productName,
@@ -32,7 +30,7 @@ export class ReturnRepository {
           })),
         },
       },
-      include: { items: true },
+      include: { items: true, order: { select: { code: true } } },
     });
   }
 
@@ -61,9 +59,11 @@ export class ReturnRepository {
     const where: Record<string, any> = {};
     if (filter.status) where.status = filter.status;
     if (filter.orderCode?.$regex) {
-      where.orderCode = {
-        contains: filter.orderCode.$regex,
-        mode: "insensitive",
+      where.order = {
+        code: {
+          contains: filter.orderCode.$regex,
+          mode: "insensitive",
+        },
       };
     }
 
@@ -73,6 +73,7 @@ export class ReturnRepository {
         where,
         include: {
           items: true,
+          order: { select: { code: true } },
           user: { select: { id: true, name: true, email: true, phone: true } },
           processedBy: { select: { id: true, name: true, email: true } },
         },

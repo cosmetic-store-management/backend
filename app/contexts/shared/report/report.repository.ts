@@ -1,621 +1,371 @@
 /**
  * report.repository.ts
- * Data access layer cho Report/Dashboard module.
- * Tập trung toàn bộ aggregate queries phức tạp vào đây để service gọn + dễ test.
- *
- * Performance:
- *   - allowDiskUse: true  → tránh OOM với dataset lớn
- *   - In-memory cache TTL 5 phút → dashboard không cần realtime tuyệt đối
+ * Data access layer cho Report/Dashboard module (100% Prisma + PostgreSQL).
  */
 import { injectable } from "tsyringe";
-import mongoose from "mongoose";
 import NodeCache from "node-cache";
-import Order from "../../sales/order/models/order.schema.js";
-import Product from "../../catalog/product/models/product.schema.js";
-import User from "../../identity/user/models/user.schema.js";
-import Category from "../../catalog/category/models/category.schema.js";
+import { prisma } from "../../../shared/database/prisma.js";
 
-// Ensure Category schema is registered in Mongoose and not optimized away
-const _categoryModel = Category;
-
-type DateFilter = { createdAt?: { $gte?: Date; $lte?: Date } };
-
-// ── In-memory cache (TTL 5 phút) ─────────────────────────────────────────────
-
-const CACHE_TTL_SECONDS = 5 * 60; // 5 phút
-
-const cache = new NodeCache({ stdTTL: CACHE_TTL_SECONDS, checkperiod: 60, useClones: false });
+const CACHE_TTL_SECONDS = 5 * 60;
+const cache = new NodeCache({
+  stdTTL: CACHE_TTL_SECONDS,
+  checkperiod: 60,
+  useClones: false,
+});
 
 function cacheKey(fn: string, ...args: unknown[]): string {
   return `${fn}:${JSON.stringify(args)}`;
 }
 
-function getCached<T>(key: string): T | null {
-  const entry = cache.get<T>(key);
-  return entry ?? null;
-}
-
-function setCached<T>(key: string, data: T): void {
-  cache.set(key, data);
-}
-
-/** Xoá toàn bộ cache — gọi sau khi có đơn hàng mới / cập nhật */
 export function invalidateReportCache(): void {
   cache.flushAll();
 }
 
-/** Wrapper: nếu đã cache thì trả về, nếu chưa thì gọi fn và cache kết quả */
 async function withCache<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const hit = getCached<T>(key);
-  if (hit !== null) return hit;
+  const hit = cache.get<T>(key);
+  if (hit !== undefined) return hit;
   const result = await fn();
-  setCached(key, result);
+  cache.set(key, result);
   return result;
 }
 
-// ── Aggregate options ─────────────────────────────────────────────────────────
-
-const AGG_OPTIONS = { allowDiskUse: true } as const;
-
-// ── Revenue & Orders ──────────────────────────────────────────────────────────
+function buildOrderDateWhere(dateFilter: any): Record<string, any> {
+  const where: Record<string, any> = {
+    note: { not: "System auto-cancelled due to payment timeout" },
+  };
+  if (dateFilter?.createdAt) {
+    where.createdAt = {};
+    if (dateFilter.createdAt.$gte) where.createdAt.gte = dateFilter.createdAt.$gte;
+    if (dateFilter.createdAt.$lte) where.createdAt.lte = dateFilter.createdAt.$lte;
+  }
+  if (dateFilter?.completedAt) {
+    where.completedAt = {};
+    if (dateFilter.completedAt.$gte) where.completedAt.gte = dateFilter.completedAt.$gte;
+    if (dateFilter.completedAt.$lte) where.completedAt.lte = dateFilter.completedAt.$lte;
+  }
+  if (dateFilter?.creatorId) {
+    where.creatorId = String(dateFilter.creatorId);
+  }
+  return where;
+}
 
 @injectable()
 export class ReportRepository {
   aggregateRevenue = (dateFilter: any) => {
-  const key = cacheKey("aggregateRevenue", dateFilter);
-  return withCache(key, async () => {
-    const orders = await Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
+    const key = cacheKey("aggregateRevenue", dateFilter);
+    return withCache(key, async () => {
+      const where = buildOrderDateWhere(dateFilter);
+      const [ordersAgg, refundsAgg] = await Promise.all([
+        prisma.order.aggregate({
+          where: { ...where, orderStatus: { in: ["completed", "returned"] } },
+          _sum: { totalAmount: true, totalCost: true },
+          _count: { _all: true },
+        }),
+        prisma.paymentTransaction.aggregate({
+          where: { type: "refund", status: { in: ["success", "pending"] } },
+          _sum: { amount: true },
+        }),
+      ]);
+
+      const totalSales = Number(ordersAgg._sum.totalAmount || 0);
+      const totalCost = Number(ordersAgg._sum.totalCost || 0);
+      const totalRefunded = Number(refundsAgg._sum.amount || 0);
+
+      return [
         {
-          $group: {
-            _id: null,
-            totalRevenue: { $sum: "$totalAmount" },
-            totalCost: { $sum: "$totalCost" },
-            count: { $sum: 1 },
-          },
+          totalRevenue: Math.max(0, totalSales - totalRefunded),
+          totalCost: Math.max(0, totalCost),
+          count: ordersAgg._count._all,
         },
-      ],
-      AGG_OPTIONS,
-    );
-
-    const PaymentTransaction = (await import("../../sales/order/models/payment-transaction.schema.js")).default;
-    const refundDateFilter: any = {};
-    if (dateFilter && dateFilter.completedAt) {
-      refundDateFilter.createdAt = dateFilter.completedAt;
-    }
-    const refunds = await PaymentTransaction.aggregate(
-      [
-        { $match: { type: "refund", status: { $in: ["success", "pending"] }, ...refundDateFilter } },
-        { $group: { _id: null, totalRefunded: { $sum: "$amount" } } }
-      ],
-      AGG_OPTIONS
-    );
-
-    const returnedOrdersFilter: any = {};
-    if (dateFilter && dateFilter.completedAt) {
-      returnedOrdersFilter.returnedAt = dateFilter.completedAt;
-    }
-    const returnedOrders = await Order.aggregate(
-      [
-        { $match: { orderStatus: "returned", ...returnedOrdersFilter } },
-        { $group: { _id: null, totalReturnedCost: { $sum: "$totalCost" } } }
-      ],
-      AGG_OPTIONS
-    );
-
-    const totalSales = orders[0]?.totalRevenue || 0;
-    const totalCost = orders[0]?.totalCost || 0;
-    const count = orders[0]?.count || 0;
-    const totalRefunded = refunds[0]?.totalRefunded || 0;
-    const totalReturnedCost = returnedOrders[0]?.totalReturnedCost || 0;
-
-    return [{
-      totalRevenue: Math.max(0, totalSales - totalRefunded),
-      totalCost: Math.max(0, totalCost - totalReturnedCost),
-      count
-    }];
-  });
-};
+      ];
+    });
+  };
 
   countOrders = (dateFilter: any) =>
-  Order.countDocuments({ orderStatus: { $in: ["completed", "returned"] }, ...dateFilter });
+    prisma.order.count({ where: buildOrderDateWhere(dateFilter) });
 
   aggregateSoldProducts = (dateFilter: any) => {
-  const key = cacheKey("aggregateSoldProducts", dateFilter);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        { $unwind: "$items" },
-        { $group: { _id: null, totalSold: { $sum: "$items.quantity" } } },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
-
-  countCustomers = (dateFilter: any) =>
-  User.countDocuments({ role: "customer", ...dateFilter });
-
-/** Thống kê cùng kỳ trước để tính % thay đổi */
-  aggregateRevenueForPeriod = (start: Date, end: Date) => {
-  const key = cacheKey("aggregateRevenueForPeriod", start, end);
-  return withCache(key, async () => {
-    const orders = await Order.aggregate(
-      [
-        {
-          $match: {
-            orderStatus: { $in: ["completed", "returned"] },
-            date: { $gte: start, $lte: end },
+    const key = cacheKey("aggregateSoldProducts", dateFilter);
+    return withCache(key, async () => {
+      const agg = await prisma.orderItem.aggregate({
+        where: {
+          order: {
+            ...buildOrderDateWhere(dateFilter),
+            orderStatus: "completed",
           },
         },
-        {
-          $group: {
-            _id: null,
-            totalRevenue: { $sum: "$totalAmount" },
-            totalCost: { $sum: "$totalCost" },
-            count: { $sum: 1 },
-          },
-        },
-      ],
-      AGG_OPTIONS,
-    );
+        _sum: { quantity: true },
+      });
+      return [{ totalSold: agg._sum.quantity || 0 }];
+    });
+  };
 
-    const PaymentTransaction = (await import("../../sales/order/models/payment-transaction.schema.js")).default;
-    const refunds = await PaymentTransaction.aggregate(
-      [
-        {
-          $match: {
-            type: "refund",
-            status: { $in: ["success", "pending"] },
-            createdAt: { $gte: start, $lte: end },
-          },
-        },
-        { $group: { _id: null, totalRefunded: { $sum: "$amount" } } }
-      ],
-      AGG_OPTIONS
-    );
+  countCustomers = (dateFilter: any) => {
+    const where: Record<string, any> = { role: "customer" };
+    if (dateFilter?.createdAt) {
+      where.createdAt = {};
+      if (dateFilter.createdAt.$gte) where.createdAt.gte = dateFilter.createdAt.$gte;
+      if (dateFilter.createdAt.$lte) where.createdAt.lte = dateFilter.createdAt.$lte;
+    }
+    return prisma.user.count({ where });
+  };
 
-    const returnedOrders = await Order.aggregate(
-      [
-        {
-          $match: {
-            orderStatus: "returned",
-            returnedAt: { $gte: start, $lte: end },
-          },
-        },
-        { $group: { _id: null, totalReturnedCost: { $sum: "$totalCost" } } }
-      ],
-      AGG_OPTIONS
-    );
-
-    const totalSales = orders[0]?.totalRevenue || 0;
-    const totalCost = orders[0]?.totalCost || 0;
-    const count = orders[0]?.count || 0;
-    const totalRefunded = refunds[0]?.totalRefunded || 0;
-    const totalReturnedCost = returnedOrders[0]?.totalReturnedCost || 0;
-
-    return [{
-      totalRevenue: Math.max(0, totalSales - totalRefunded),
-      totalCost: Math.max(0, totalCost - totalReturnedCost),
-      count
-    }];
-  });
-};
+  aggregateRevenueForPeriod = (start: Date, end: Date) =>
+    this.aggregateRevenue({ completedAt: { $gte: start, $lte: end } });
 
   countOrdersForPeriod = (start: Date, end: Date) =>
-  Order.countDocuments({ 
-    orderStatus: { $in: ["completed", "returned"] },
-    date: { $gte: start, $lte: end }
-  });
+    prisma.order.count({
+      where: {
+        createdAt: { gte: start, lte: end },
+        note: { not: "System auto-cancelled due to payment timeout" },
+      },
+    });
 
   countCustomersForPeriod = (start: Date, end: Date) =>
-  User.countDocuments({
-    role: "customer",
-    createdAt: { $gte: start, $lte: end },
-  });
+    prisma.user.count({
+      where: { role: "customer", createdAt: { gte: start, lte: end } },
+    });
 
-// ── Recent Orders ─────────────────────────────────────────────────────────────
+  findRecentOrders = (dateFilter: any, limit: number = 5) =>
+    prisma.order
+      .findMany({
+        where: buildOrderDateWhere(dateFilter),
+        include: { items: true },
+        orderBy: { createdAt: "desc" },
+        take: limit,
+      })
+      .then((rows) =>
+        rows.map((r) => ({
+          ...r,
+          _id: r.id,
+          totalAmount: Number(r.totalAmount),
+          totalCost: Number(r.totalCost),
+        })),
+      );
 
-  findRecentOrders = (dateFilter: any, limit: number = 5) => {
-  const key = cacheKey("findRecentOrders", dateFilter, limit);
-  return withCache(key, () =>
-    Order.find({
-      ...dateFilter,
-      note: { $ne: "System auto-cancelled due to payment timeout" }
-    })
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean(),
-  );
-};
-
-// ── Top Selling Products ──────────────────────────────────────────────────────
-
-  aggregateTopProducts = (dateFilter: any, limit = 5) => {
-  const key = cacheKey("aggregateTopProducts", dateFilter, limit);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        { $unwind: "$items" },
-        {
-          $addFields: {
-            "items.productId": {
-              $cond: {
-                if: { $eq: [{ $type: "$items.productId" }, "string"] },
-                then: { $toObjectId: "$items.productId" },
-                else: "$items.productId",
-              },
-            },
+  aggregateTopProducts = (dateFilter: any, limit: number = 5) => {
+    const key = cacheKey("aggregateTopProducts", dateFilter, limit);
+    return withCache(key, async () => {
+      const grouped = await prisma.orderItem.groupBy({
+        by: ["productId"],
+        where: {
+          order: {
+            ...buildOrderDateWhere(dateFilter),
+            orderStatus: "completed",
           },
         },
-        {
-          $group: {
-            _id: "$items.productId",
-            sold: { $sum: "$items.quantity" },
-          },
-        },
-        { $sort: { sold: -1 } },
-        { $limit: limit },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
+        _sum: { quantity: true, lineTotal: true },
+        orderBy: { _sum: { quantity: "desc" } },
+        take: limit,
+      });
 
-  findProductById = (id: mongoose.Types.ObjectId | string) =>
-  Product.findById(id).populate("categoryId").lean();
+      return grouped.map((g) => ({
+        _id: g.productId,
+        sold: g._sum.quantity || 0,
+        revenue: Number(g._sum.lineTotal || 0),
+      }));
+    });
+  };
 
-// ── Low Stock ─────────────────────────────────────────────────────────────────
+  findProductById = async (id: any) => {
+    const row = await prisma.product.findUnique({
+      where: { id: String(id) },
+      include: { category: { select: { name: true } } },
+    });
+    if (!row) return null;
+    return {
+      ...row,
+      _id: row.id,
+      categoryId: row.category ? { name: row.category.name } : null,
+    };
+  };
 
   findLowStockVariants = async (limit = 10) => {
-  const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-    .default;
-  return Variant.find({ $expr: { $lte: ["$stock", "$minStock"] } })
-    .limit(limit)
-    .lean();
-};
+    const rows = await prisma.variant.findMany({
+      where: { stock: { lte: 5 }, isActive: true },
+      include: { product: { select: { name: true } } },
+      orderBy: { stock: "asc" },
+      take: limit,
+    });
+    return rows.map((v) => ({
+      ...v,
+      _id: v.id,
+      productId: v.product ? { name: v.product.name } : null,
+    }));
+  };
 
-  findVariantsByProductId = async (
-  productId: mongoose.Types.ObjectId,
-) => {
-  const Variant = (await import("../../catalog/product/models/variant.schema.js"))
-    .default;
-  return Variant.find({ productId }).lean();
-};
-
-// ── Completion Rates ──────────────────────────────────────────────────────────
+  findVariantsByProductId = async (productId: any) => {
+    const rows = await prisma.variant.findMany({
+      where: { productId: String(productId) },
+      select: { id: true, stock: true },
+    });
+    return rows.map((v) => ({ _id: v.id, stock: v.stock }));
+  };
 
   aggregateCompletionRates = (dateFilter: any) => {
-  const key = cacheKey("aggregateCompletionRates", dateFilter);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: dateFilter },
-        {
-          $group: {
-            _id: null,
-            total: { $sum: 1 },
-            completed: {
-              $sum: { $cond: [{ $eq: ["$orderStatus", "completed"] }, 1, 0] },
-            },
-            cancelled: {
-              $sum: { $cond: [{ $eq: ["$orderStatus", "cancelled"] }, 1, 0] },
-            },
-            processing: {
-              $sum: {
-                $cond: [
-                  {
-                    $in: [
-                      "$orderStatus",
-                      ["pending", "processing", "shipping"],
-                    ],
-                  },
-                  1,
-                  0,
-                ],
-              },
-            },
-            returned: {
-              $sum: {
-                $cond: [
-                  {
-                    $in: [
-                      "$orderStatus",
-                      ["returned", "return_pending"],
-                    ],
-                  },
-                  1,
-                  0,
-                ],
-              },
-            },
-          },
-        },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
-
-// ── Revenue Chart ─────────────────────────────────────────────────────────────
+    const key = cacheKey("aggregateCompletionRates", dateFilter);
+    return withCache(key, async () => {
+      const grouped = await prisma.order.groupBy({
+        by: ["orderStatus"],
+        where: buildOrderDateWhere(dateFilter),
+        _count: { _all: true },
+      });
+      const counts = {
+        total: 0,
+        completed: 0,
+        cancelled: 0,
+        returned: 0,
+        processing: 0,
+      };
+      for (const g of grouped) {
+        counts.total += g._count._all;
+        if (g.orderStatus === "completed") counts.completed += g._count._all;
+        else if (g.orderStatus === "cancelled") counts.cancelled += g._count._all;
+        else if (g.orderStatus === "returned" || g.orderStatus === "return_pending") {
+          counts.returned += g._count._all;
+        } else {
+          counts.processing += g._count._all;
+        }
+      }
+      return [counts];
+    });
+  };
 
   aggregateRevenueChart = (dateFilter: any) => {
-  const key = cacheKey("aggregateRevenueChart", dateFilter);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        {
-          $group: {
-            _id: {
-              $dateToString: {
-                format: "%Y-%m-%d",
-                date: "$completedAt",
-                timezone: "Asia/Ho_Chi_Minh",
-              },
-            },
-            revenue: { $sum: "$totalAmount" },
-            orders: { $sum: 1 },
-          },
-        },
-        { $sort: { _id: 1 } },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
-
-// ── Category Performance ──────────────────────────────────────────────────────
+    const key = cacheKey("aggregateRevenueChart", dateFilter);
+    return withCache(key, async () => {
+      const orders = await prisma.order.findMany({
+        where: { ...buildOrderDateWhere(dateFilter), orderStatus: "completed" },
+        select: { completedAt: true, createdAt: true, totalAmount: true, totalCost: true },
+      });
+      const byDay = new Map<string, { revenue: number; cost: number; orders: number }>();
+      for (const o of orders) {
+        const d = (o.completedAt || o.createdAt).toISOString().slice(0, 10);
+        const cur = byDay.get(d) || { revenue: 0, cost: 0, orders: 0 };
+        cur.revenue += Number(o.totalAmount);
+        cur.cost += Number(o.totalCost);
+        cur.orders += 1;
+        byDay.set(d, cur);
+      }
+      return Array.from(byDay.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([_id, v]) => ({ _id, ...v }));
+    });
+  };
 
   aggregateCategoryPerformance = (dateFilter: any) => {
-  const key = cacheKey("aggregateCategoryPerformance", dateFilter);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        { $unwind: "$items" },
-        {
-          $addFields: {
-            "items.productId": {
-              $cond: {
-                if: { $eq: [{ $type: "$items.productId" }, "string"] },
-                then: { $toObjectId: "$items.productId" },
-                else: "$items.productId",
-              },
-            },
+    const key = cacheKey("aggregateCategoryPerformance", dateFilter);
+    return withCache(key, async () => {
+      const items = await prisma.orderItem.findMany({
+        where: {
+          order: { ...buildOrderDateWhere(dateFilter), orderStatus: "completed" },
+        },
+        include: {
+          variant: {
+            include: { product: { include: { category: { select: { name: true } } } } },
           },
         },
-        {
-          $lookup: {
-            from: "products",
-            localField: "items.productId",
-            foreignField: "_id",
-            as: "product",
-          },
-        },
-        { $unwind: "$product" },
-        {
-          $lookup: {
-            from: "categories",
-            localField: "product.categoryId",
-            foreignField: "_id",
-            as: "category",
-          },
-        },
-        { $unwind: "$category" },
-        {
-          $graphLookup: {
-            from: "categories",
-            startWith: "$category.parentId",
-            connectFromField: "parentId",
-            connectToField: "_id",
-            as: "ancestors",
-          },
-        },
-        {
-          $addFields: {
-            rootCategory: {
-              $let: {
-                vars: {
-                  foundRoot: {
-                    $arrayElemAt: [
-                      {
-                        $filter: {
-                          input: "$ancestors",
-                          as: "cat",
-                          cond: { $eq: ["$$cat.parentId", null] },
-                        },
-                      },
-                      0,
-                    ],
-                  },
-                },
-                in: { $ifNull: ["$$foundRoot", "$category"] },
-              },
-            },
-          },
-        },
-        {
-          $group: {
-            _id: "$rootCategory.name",
-            revenue: { $sum: { $multiply: ["$items.price", "$items.quantity"] } },
-            sold: { $sum: "$items.quantity" },
-          },
-        },
-        { $sort: { revenue: -1 } },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
-
-// ── Payment Methods ───────────────────────────────────────────────────────────
+      });
+      const byCat = new Map<string, { revenue: number; sold: number }>();
+      for (const i of items) {
+        const name = i.variant?.product?.category?.name || "Uncategorized";
+        const cur = byCat.get(name) || { revenue: 0, sold: 0 };
+        cur.revenue += Number(i.lineTotal);
+        cur.sold += i.quantity;
+        byCat.set(name, cur);
+      }
+      return Array.from(byCat.entries()).map(([_id, v]) => ({ _id, ...v }));
+    });
+  };
 
   aggregatePaymentMethods = (dateFilter: any) => {
-  const key = cacheKey("aggregatePaymentMethods", dateFilter);
-  return withCache(key, () =>
-    Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        {
-          $group: {
-            _id: "$paymentMethod",
-            count: { $sum: 1 },
-            revenue: {
-              $sum: {
-                $cond: [
-                  { $in: ["$orderStatus", ["completed", "returned"]] },
-                  "$totalAmount",
-                  0,
-                ],
-              },
-            },
-          },
-        },
-        { $sort: { count: -1 } },
-      ],
-      AGG_OPTIONS,
-    ),
-  );
-};
+    const key = cacheKey("aggregatePaymentMethods", dateFilter);
+    return withCache(key, async () => {
+      const grouped = await prisma.order.groupBy({
+        by: ["paymentMethod"],
+        where: { ...buildOrderDateWhere(dateFilter), orderStatus: "completed" },
+        _count: { _all: true },
+        _sum: { totalAmount: true },
+      });
+      return grouped.map((g) => ({
+        _id: g.paymentMethod,
+        count: g._count._all,
+        revenue: Number(g._sum.totalAmount || 0),
+      }));
+    });
+  };
 
   aggregateChannelStats = (dateFilter: any) => {
-  const key = cacheKey("aggregateChannelStats", dateFilter);
-  return withCache(key, async () => {
-    const orders = await Order.aggregate(
-      [
-        { $match: { orderStatus: { $in: ["completed", "returned"] }, ...dateFilter } },
-        {
-          $group: {
-            _id: "$channel",
-            totalRevenue: { $sum: "$totalAmount" },
-            totalCost: { $sum: "$totalCost" },
-            count: { $sum: 1 },
-          },
-        },
-      ],
-      AGG_OPTIONS,
-    );
-
-    const PaymentTransaction = (await import("../../sales/order/models/payment-transaction.schema.js")).default;
-    const refundDateFilter: any = {};
-    if (dateFilter && dateFilter.completedAt) {
-      refundDateFilter.createdAt = dateFilter.completedAt;
-    }
-    const refundsByChannel = await PaymentTransaction.aggregate(
-      [
-        { $match: { type: "refund", status: { $in: ["success", "pending"] }, ...refundDateFilter } },
-        {
-          $lookup: {
-            from: "orders",
-            localField: "orderId",
-            foreignField: "_id",
-            as: "order"
-          }
-        },
-        { $unwind: "$order" },
-        {
-          $group: {
-            _id: "$order.channel",
-            totalRefunded: { $sum: "$amount" }
-          }
-        }
-      ],
-      AGG_OPTIONS
-    );
-
-    const returnedOrdersFilter: any = {};
-    if (dateFilter && dateFilter.completedAt) {
-      returnedOrdersFilter.returnedAt = dateFilter.completedAt;
-    }
-    const returnedCostsByChannel = await Order.aggregate(
-      [
-        { $match: { orderStatus: "returned", ...returnedOrdersFilter } },
-        {
-          $group: {
-            _id: "$channel",
-            totalReturnedCost: { $sum: "$totalCost" }
-          }
-        }
-      ],
-      AGG_OPTIONS
-    );
-
-    return orders.map((o: any) => {
-      const refundObj = refundsByChannel.find((r: any) => r._id === o._id);
-      const retCostObj = returnedCostsByChannel.find((rc: any) => rc._id === o._id);
-      const refundAmt = refundObj?.totalRefunded || 0;
-      const retCost = retCostObj?.totalReturnedCost || 0;
-
-      return {
-        _id: o._id,
-        totalRevenue: Math.max(0, o.totalRevenue - refundAmt),
-        totalCost: Math.max(0, o.totalCost - retCost),
-        count: o.count
-      };
+    const key = cacheKey("aggregateChannelStats", dateFilter);
+    return withCache(key, async () => {
+      const grouped = await prisma.order.groupBy({
+        by: ["channel"],
+        where: { ...buildOrderDateWhere(dateFilter), orderStatus: "completed" },
+        _count: { _all: true },
+        _sum: { totalAmount: true, totalCost: true },
+      });
+      return grouped.map((g) => ({
+        _id: g.channel,
+        totalRevenue: Number(g._sum.totalAmount || 0),
+        totalCost: Number(g._sum.totalCost || 0),
+        count: g._count._all,
+      }));
     });
-  });
-};
+  };
 
-// ── Voucher Stats ─────────────────────────────────────────────────────────────
-
-  findAllVouchers = async (dateFilter: any) => {
-  const Voucher = (await import("../../sales/voucher/models/voucher.schema.js"))
-    .default;
-  return Voucher.find(dateFilter).lean();
-};
+  findAllVouchers = async (_dateFilter: any) => {
+    const rows = await prisma.voucher.findMany({ orderBy: { createdAt: "desc" } });
+    return rows.map((v) => ({
+      ...v,
+      _id: v.id,
+      discountValue: Number(v.discountValue),
+      minOrderValue: Number(v.minOrderValue),
+    }));
+  };
 
   aggregateCogsMarginByProduct = (dateFilter: any, limit: number = 50) => {
     const key = cacheKey("aggregateCogsMarginByProduct", dateFilter, limit);
     return withCache(key, async () => {
-      return Order.aggregate(
-        [
-          { $match: { orderStatus: "completed", ...dateFilter } },
-          { $unwind: "$items" },
-          {
-            $group: {
-              _id: {
-                productId: "$items.productId",
-                variantId: "$items.variantId",
-              },
-              productName: { $first: "$items.productName" },
-              variantName: { $first: "$items.variantName" },
-              unitsSold: { $sum: "$items.quantity" },
-              revenue: { $sum: "$items.lineTotal" },
-              cogs: { $sum: { $ifNull: ["$items.costPriceTotal", 0] } },
-            },
-          },
-          {
-            $addFields: {
-              grossProfit: { $subtract: ["$revenue", "$cogs"] },
-              grossMarginPercent: {
-                $cond: [
-                  { $gt: ["$revenue", 0] },
-                  {
-                    $round: [
-                      {
-                        $multiply: [
-                          { $divide: [{ $subtract: ["$revenue", "$cogs"] }, "$revenue"] },
-                          100,
-                        ],
-                      },
-                      2,
-                    ],
-                  },
-                  0,
-                ],
-              },
-            },
-          },
-          { $sort: { grossProfit: -1 } },
-          { $limit: limit },
-        ],
-        AGG_OPTIONS,
-      );
+      const items = await prisma.orderItem.findMany({
+        where: {
+          order: { ...buildOrderDateWhere(dateFilter), orderStatus: "completed" },
+        },
+        select: {
+          productId: true,
+          variantId: true,
+          productName: true,
+          variantName: true,
+          quantity: true,
+          lineTotal: true,
+          costPriceTotal: true,
+        },
+      });
+
+      const byVariant = new Map<string, any>();
+      for (const i of items) {
+        const cur = byVariant.get(i.variantId) || {
+          _id: { productId: i.productId, variantId: i.variantId },
+          productName: i.productName,
+          variantName: i.variantName,
+          unitsSold: 0,
+          revenue: 0,
+          cogs: 0,
+        };
+        cur.unitsSold += i.quantity;
+        cur.revenue += Number(i.lineTotal);
+        cur.cogs += Number(i.costPriceTotal);
+        byVariant.set(i.variantId, cur);
+      }
+
+      return Array.from(byVariant.values())
+        .map((p) => {
+          const grossProfit = p.revenue - p.cogs;
+          const grossMarginPercent =
+            p.revenue > 0 ? Math.round((grossProfit / p.revenue) * 10000) / 100 : 0;
+          return { ...p, grossProfit, grossMarginPercent };
+        })
+        .sort((a, b) => b.grossProfit - a.grossProfit)
+        .slice(0, limit);
     });
   };
-
 }

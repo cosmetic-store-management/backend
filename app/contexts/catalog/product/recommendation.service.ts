@@ -13,7 +13,7 @@ export class RecommendationService {
 
   getRecommendations = async (userId: string | null, limit = 10) => {
     if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      const user = await this.userRepo.findById(userId).lean();
+      const user = await this.userRepo.findById(userId);
       if (user) {
         // 1. Get categories from recentlyViewed
         const recentProductIds = user.recentlyViewed || [];
@@ -25,10 +25,10 @@ export class RecommendationService {
           const recentProducts = await this.productRepo.findRaw({
             _id: { $in: recentProductIds },
             isActive: true
-          }).lean();
+          });
           
-          const categoryIds = recentProducts.map(p => p.categoryId);
-          const uniqueCategoryIds = [...new Set(categoryIds.map(id => id?.toString()))].filter(Boolean);
+          const categoryIds = recentProducts.map((p: any) => p.categoryId);
+          const uniqueCategoryIds = [...new Set(categoryIds.map((id: any) => id?.toString()))].filter(Boolean);
 
           if (uniqueCategoryIds.length > 0) {
             const recommendedProducts = await this.productRepo.findPublic(

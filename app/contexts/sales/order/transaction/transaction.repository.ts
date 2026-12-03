@@ -1,27 +1,99 @@
 import { injectable } from "tsyringe";
-import PaymentTransaction, { PaymentTransactionDocument } from "../models/payment-transaction.schema.js";
-import mongoose from "mongoose";
+import { prisma } from "../../../../shared/database/prisma.js";
+
+function mapTx(row: any): any {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    amount: Number(row.amount),
+  };
+}
 
 @injectable()
 export class TransactionRepository {
-  createTransaction(data: any, session?: mongoose.ClientSession): Promise<PaymentTransactionDocument> {
-    const doc = new PaymentTransaction(data);
-    return doc.save({ session });
+  async createTransaction(data: any, _session?: any): Promise<any> {
+    const row = await prisma.paymentTransaction.create({
+      data: {
+        orderId: String(data.orderId),
+        paymentMethod: String(data.paymentMethod),
+        providerTransactionId: String(data.providerTransactionId),
+        amount: Number(data.amount),
+        currency: data.currency || "VND",
+        type: data.type || "charge",
+        status: data.status || "pending",
+        metaData: data.metaData ?? undefined,
+      },
+    });
+    return mapTx(row);
   }
 
-  async createTransactions(data: any[], session?: mongoose.ClientSession): Promise<PaymentTransactionDocument[]> {
-    return PaymentTransaction.insertMany(data, { session });
+  async createTransactions(data: any[], _session?: any): Promise<any[]> {
+    const results = await prisma.$transaction(
+      data.map((d) =>
+        prisma.paymentTransaction.create({
+          data: {
+            orderId: String(d.orderId),
+            paymentMethod: String(d.paymentMethod),
+            providerTransactionId: String(
+              d.providerTransactionId || `TX-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            ),
+            amount: Number(d.amount),
+            currency: d.currency || "VND",
+            type: d.type || "charge",
+            status: d.status || "pending",
+            metaData: d.metaData ?? undefined,
+          },
+        }),
+      ),
+    );
+    return results.map(mapTx);
   }
 
-  findTransactionsByOrderId(orderId: mongoose.Types.ObjectId | string): Promise<PaymentTransactionDocument[]> {
-    return PaymentTransaction.find({ orderId }).sort({ createdAt: -1 });
+  async findTransactionsByOrderId(orderId: any): Promise<any[]> {
+    const rows = await prisma.paymentTransaction.findMany({
+      where: { orderId: String(orderId) },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(mapTx);
   }
 
-  findOneAndUpdate(query: Record<string, any>, update: Record<string, any>, options?: any): Promise<PaymentTransactionDocument | null> {
-    return PaymentTransaction.findOneAndUpdate(query, update, options).lean();
+  async findOneAndUpdate(
+    query: Record<string, any>,
+    update: Record<string, any>,
+    _options?: any,
+  ): Promise<any> {
+    const where: Record<string, any> = {};
+    if (query.providerTransactionId) {
+      where.providerTransactionId = String(query.providerTransactionId);
+    }
+    if (query.orderId) where.orderId = String(query.orderId);
+    if (query._id) where.id = String(query._id);
+
+    const existing = await prisma.paymentTransaction.findFirst({ where });
+    if (!existing) return null;
+
+    const setData = update.$set || update;
+    const row = await prisma.paymentTransaction.update({
+      where: { id: existing.id },
+      data: {
+        ...(setData.status !== undefined ? { status: setData.status } : {}),
+        ...(setData.metaData !== undefined ? { metaData: setData.metaData } : {}),
+      },
+    });
+    return mapTx(row);
   }
 
-  findOne(query: Record<string, any>): Promise<PaymentTransactionDocument | null> {
-    return PaymentTransaction.findOne(query).lean();
+  async findOne(query: Record<string, any>): Promise<any> {
+    const where: Record<string, any> = {};
+    if (query.providerTransactionId) {
+      where.providerTransactionId = String(query.providerTransactionId);
+    }
+    if (query.orderId) where.orderId = String(query.orderId);
+    if (query.type) where.type = String(query.type);
+    if (query.status) where.status = String(query.status);
+
+    const row = await prisma.paymentTransaction.findFirst({ where });
+    return mapTx(row);
   }
 }

@@ -2,7 +2,7 @@ import { Router } from "express";
 import { container } from "tsyringe";
 import passport from "../../../shared/config/passport.js";
 import { authenticate } from "../../../middlewares/auth.middleware.js";
-import { authLimiter } from "../../../middlewares/rateLimit.middleware.js";
+import { authLimiter } from "../../../middlewares/rate-limit.middleware.js";
 import { validate } from "../../../middlewares/validate.middleware.js";
 import { ChangePasswordSchema, ForgotPasswordSchema, LoginSchema, RegisterSchema, ResetPasswordSchema, SendOtpSchema, VerifyOtpSchema } from "./dto/auth.request.dto.js";
 import { AuthController } from "./auth.controller.js";

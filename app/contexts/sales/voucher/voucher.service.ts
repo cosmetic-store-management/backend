@@ -325,7 +325,7 @@ export class VoucherService {
   if (!user) throw notFound("User not found");
 
   const alreadySaved = user.savedVouchers?.some(
-    (id) => id.toString() === voucher._id.toString(),
+    (id: any) => id.toString() === voucher._id.toString(),
   );
 
   if (alreadySaved) {

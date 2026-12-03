@@ -1,4 +1,5 @@
 import { generateUniqueCode, SYSTEM_ACTOR_ID } from "../../../shared/helpers/crypto-code.js";
+import { BatchExpiryClassifier } from "./domain/expiry-classifier.js";
 import { sendLowStockAlertEmail } from "../../../shared/email/email.service.js";
 import { badRequest, notFound } from "../../../shared/errors/httpErrors.js";
 import { injectable, inject } from "tsyringe";
@@ -415,9 +416,10 @@ export class InventoryService {
       }, session);
 
       if (transaction) {
-        if (priceChanged) transaction.price = newImportPrice;
-        if (qtyChanged) transaction.qty = newOriginalQty;
-        await transaction.save({ session });
+        await this.inventoryRepo.updateTransaction(transaction.id, {
+          ...(priceChanged ? { price: newImportPrice } : {}),
+          ...(qtyChanged ? { qty: newOriginalQty } : {}),
+        });
       }
     }
 
@@ -946,27 +948,19 @@ export class InventoryService {
     };
 
     const items = batches.map((b: any) => {
-      const expiryDate = new Date(b.expiryDate);
-      const daysRemaining = Math.ceil(
-        (expiryDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
-      );
+      const { daysRemaining, severity, atRiskValue } =
+        BatchExpiryClassifier.classify(
+          new Date(b.expiryDate),
+          b.remainingQty || 0,
+          b.importPrice || 0,
+          now,
+        );
 
-      let severity: "expired" | "critical_30d" | "warning_60d" | "notice_90d";
-      if (daysRemaining <= 0) {
-        severity = "expired";
-        summary.expired += 1;
-      } else if (daysRemaining <= 30) {
-        severity = "critical_30d";
-        summary.critical30d += 1;
-      } else if (daysRemaining <= 60) {
-        severity = "warning_60d";
-        summary.warning60d += 1;
-      } else {
-        severity = "notice_90d";
-        summary.notice90d += 1;
-      }
+      if (severity === "expired") summary.expired += 1;
+      else if (severity === "critical_30d") summary.critical30d += 1;
+      else if (severity === "warning_60d") summary.warning60d += 1;
+      else summary.notice90d += 1;
 
-      const atRiskValue = (b.remainingQty || 0) * (b.importPrice || 0);
       summary.totalAtRiskQty += b.remainingQty || 0;
       summary.totalAtRiskValue += atRiskValue;
 

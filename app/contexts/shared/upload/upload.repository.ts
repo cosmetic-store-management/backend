@@ -1,5 +1,15 @@
 import { injectable } from "tsyringe";
-import Upload from "./models/upload.schema.js";
+import { prisma } from "../../../shared/database/prisma.js";
+
+function mapUploadRow(row: any) {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    size: row.sizeBytes,
+    data: row.data ? Buffer.from(row.data) : Buffer.alloc(0),
+  };
+}
 
 @injectable()
 export class UploadRepository {
@@ -9,20 +19,25 @@ export class UploadRepository {
     size: number,
     data: Buffer,
   ) {
-    const upload = new Upload({
-      filename,
-      mimeType,
-      size,
-      data,
+    const row = await prisma.upload.create({
+      data: {
+        filename,
+        mimeType,
+        sizeBytes: size,
+        url: `/api/upload/${filename}`,
+        data: new Uint8Array(data),
+      },
     });
-    return await upload.save();
+    return mapUploadRow(row);
   }
 
   async getFileByFilename(filename: string) {
-    return await Upload.findOne({ filename });
+    const row = await prisma.upload.findUnique({ where: { filename } });
+    return mapUploadRow(row);
   }
 
   async deleteFileByFilename(filename: string) {
-    return await Upload.deleteOne({ filename });
+    const res = await prisma.upload.deleteMany({ where: { filename } });
+    return { deletedCount: res.count };
   }
 }

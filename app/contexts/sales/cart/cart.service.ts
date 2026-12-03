@@ -31,7 +31,7 @@ export class CartService {
       if (!variant || !variant.isActive) continue;
 
       const existingItem = cart.items.find(
-        (item) => item.variantId?._id?.toString() === localItem.variantId || item.variantId?.toString() === localItem.variantId
+        (item: any) => item.variantId?._id?.toString() === localItem.variantId || item.variantId?.toString() === localItem.variantId
       );
 
       if (existingItem) {
@@ -62,7 +62,7 @@ export class CartService {
     }
 
     const existingItem = cart.items.find(
-      (item) => item.variantId?._id?.toString() === data.variantId || item.variantId?.toString() === data.variantId
+      (item: any) => item.variantId?._id?.toString() === data.variantId || item.variantId?.toString() === data.variantId
     );
 
     if (existingItem) {
@@ -83,7 +83,7 @@ export class CartService {
     if (!cart) throw notFound("Cart is empty");
 
     const existingItem = cart.items.find(
-      (item) => item.variantId?._id?.toString() === data.variantId || item.variantId?.toString() === data.variantId
+      (item: any) => item.variantId?._id?.toString() === data.variantId || item.variantId?.toString() === data.variantId
     );
 
     if (!existingItem) throw notFound("Product is not in the cart");
@@ -106,7 +106,7 @@ export class CartService {
     if (!cart) throw notFound("Cart is empty");
 
     cart.items = cart.items.filter(
-      (item) => item.variantId?._id?.toString() !== variantId && item.variantId?.toString() !== variantId
+      (item: any) => item.variantId?._id?.toString() !== variantId && item.variantId?.toString() !== variantId
     );
 
     await this.cartRepo.save(cart);

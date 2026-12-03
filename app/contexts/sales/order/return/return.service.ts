@@ -187,7 +187,7 @@ export class ReturnService {
 
     for (const item of doc.items) {
       await this.inventoryService.restockFromReturn({
-        productId: item.productId.toString(),
+        productId: item.variantId.toString(),
         variantId: item.variantId.toString(),
         quantity: item.quantity,
         condition: (item.condition as "resellable" | "damaged") || "resellable",

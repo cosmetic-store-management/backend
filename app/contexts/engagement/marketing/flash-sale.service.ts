@@ -129,7 +129,7 @@ export class FlashSaleService {
       ]
     };
 
-    const overlappingEvents = await this.flashSaleRepo.findRaw(overlapQuery).lean();
+    const overlappingEvents = await this.flashSaleRepo.findRaw(overlapQuery);
     if (overlappingEvents.length > 0) {
       const activeVariantIds = new Set(variantIds.map(id => id.toString()));
       for (const event of overlappingEvents) {

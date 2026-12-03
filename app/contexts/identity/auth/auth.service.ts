@@ -168,7 +168,7 @@ export class AuthService {
   async logout(userId: string, refreshToken?: string) {
     const user = await this.authRepo.findByIdWithRefreshToken(userId);
     if (user && user.refreshTokens) {
-      if (refreshToken) user.refreshTokens = user.refreshTokens.filter(t => t !== refreshToken);
+      if (refreshToken) user.refreshTokens = user.refreshTokens.filter((t: string) => t !== refreshToken);
       else user.refreshTokens = [];
       await this.authRepo.save(user);
     }

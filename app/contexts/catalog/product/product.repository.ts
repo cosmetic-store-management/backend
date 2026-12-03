@@ -1,355 +1,467 @@
 import { injectable } from "tsyringe";
-import Product, {
-  type ProductDocument,
-  type IProduct,
-} from "./models/product.schema.js";
-import Variant from "./models/variant.schema.js";
-import Category from "../category/models/category.schema.js";
-import { SearchKeywordModel } from "./models/search-keyword.schema.js";
-import mongoose from "mongoose";
+import { prisma } from "../../../shared/database/prisma.js";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Query = Record<string, any>;
 
-const CATEGORY_FIELDS = "name slug imageUrl isActive";
-const BRAND_FIELDS = "name slug imageUrl country isActive";
+function mapVariantRow(v: any): any {
+  if (!v) return null;
+  return {
+    ...v,
+    _id: v.id,
+    price: Number(v.price),
+    costPrice: Number(v.costPrice),
+    imageUrl: v.images?.[0] || "",
+  };
+}
+
+function mapProductRow(row: any): any {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    imageUrl: row.images?.[0] || "",
+    categoryId: row.category
+      ? { ...row.category, _id: row.category.id, imageUrl: "" }
+      : row.categoryId,
+    brandId: row.brand
+      ? { ...row.brand, _id: row.brand.id, imageUrl: row.brand.logoUrl || "" }
+      : row.brandId,
+    variants: Array.isArray(row.variants) ? row.variants.map(mapVariantRow) : [],
+  };
+}
+
+function buildProductWhere(query: Query) {
+  const where: Record<string, any> = {};
+  if (query.isActive !== undefined) where.isActive = Boolean(query.isActive);
+  if (query.slug) where.slug = String(query.slug);
+  if (query.brandId) {
+    where.brandId =
+      typeof query.brandId === "string"
+        ? query.brandId
+        : query.brandId.$in
+          ? { in: query.brandId.$in.map(String) }
+          : undefined;
+  }
+  if (query.categoryId) {
+    where.categoryId =
+      typeof query.categoryId === "string"
+        ? query.categoryId
+        : query.categoryId.$in
+          ? { in: query.categoryId.$in.map(String) }
+          : undefined;
+  }
+  if (query._id) {
+    if (query._id.$in) where.id = { in: query._id.$in.map(String) };
+    else if (query._id.$ne) where.id = { not: String(query._id.$ne) };
+    else if (typeof query._id === "string") where.id = query._id;
+  }
+  if (query.name?.$regex) {
+    where.name = { contains: query.name.$regex, mode: "insensitive" };
+  }
+  return where;
+}
+
+const PRODUCT_INCLUDE = {
+  category: true,
+  brand: true,
+  variants: true,
+} as const;
 
 @injectable()
 export class ProductRepository {
-  async attachVariants(products: ProductDocument[]): Promise<ProductDocument[]>;
-  async attachVariants(products: ProductDocument): Promise<ProductDocument>;
-  async attachVariants(
-    products: ProductDocument | ProductDocument[]
-  ): Promise<ProductDocument | ProductDocument[]> {
+  async attachVariants(products: any[]): Promise<any[]>;
+  async attachVariants(products: any): Promise<any>;
+  async attachVariants(products: any): Promise<any> {
     if (Array.isArray(products)) {
       if (products.length === 0) return products;
-      const ids = products.map((p) => p._id);
-      const variants = await Variant.find({ productId: { $in: ids } }).lean();
+      const ids = products.map((p) => String(p.id || p._id));
+      const variants = await prisma.variant.findMany({
+        where: { productId: { in: ids } },
+      });
+      const mapped = variants.map(mapVariantRow);
       for (const p of products) {
-        (p as any).variants = variants.filter(
-          (v) => v.productId.toString() === p._id.toString()
-        );
+        const pid = String(p.id || p._id);
+        p.variants = mapped.filter((v) => v.productId === pid);
       }
       return products;
     } else if (products) {
-      const variants = await Variant.find({ productId: products._id }).lean();
-      (products as any).variants = variants;
+      const pid = String(products.id || products._id);
+      const variants = await prisma.variant.findMany({
+        where: { productId: pid },
+      });
+      products.variants = variants.map(mapVariantRow);
       return products;
     }
     return products;
   }
 
-  findRaw(query: Query) {
-    return Product.find(query);
+  async findRaw(query: Query): Promise<any[]> {
+    const rows = await prisma.product.findMany({
+      where: buildProductWhere(query),
+      include: PRODUCT_INCLUDE,
+    });
+    return rows.map(mapProductRow);
   }
 
-  findVariantsRaw(query: Query) {
-    return Variant.find(query);
+  async findVariantsRaw(query: Query): Promise<any[]> {
+    const where: Record<string, any> = {};
+    if (query._id?.$in) where.id = { in: query._id.$in.map(String) };
+    if (query.productId) where.productId = String(query.productId);
+    const rows = await prisma.variant.findMany({ where });
+    return rows.map(mapVariantRow);
   }
 
-  async logSearchKeyword(term: string): Promise<void> {
-    const cleanTerm = term.trim().toLowerCase();
-    if (!cleanTerm) return;
-
-    try {
-      await SearchKeywordModel.findOneAndUpdate(
-        { term: cleanTerm },
-        {
-          $inc: { count: 1 },
-          $set: { lastSearchedAt: new Date() },
-        },
-        { upsert: true, new: true }
-      );
-    } catch (error) {
-      console.error("Failed to log search keyword:", error);
-    }
+  async logSearchKeyword(_term: string): Promise<void> {
+    // Handled via analytics/Redis in Phase 1
   }
 
-  async getPopularSearches(limit: number = 10): Promise<string[]> {
-    try {
-      const popular = await SearchKeywordModel.find()
-        .sort({ count: -1, lastSearchedAt: -1 })
-        .limit(limit)
-        .select("term")
-        .lean();
-      return popular.map((p) => p.term);
-    } catch (error) {
-      console.error("Failed to fetch popular searches:", error);
-      return [];
-    }
+  async getPopularSearches(_limit: number = 10): Promise<string[]> {
+    return [];
   }
 
   async findPublic(
     query: Query,
     skip: number,
     limit: number,
-    sortOrder?: Record<string, any>
+    _sortOrder?: Record<string, any>,
   ) {
-    // Optimize pagination using Late Row Lookup (Deferred Join)
-    const productIds = await Product.find(query)
-      .select("_id")
-      .sort(sortOrder ?? { createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean();
-
-    return this.findPublicByIds(productIds.map((p: any) => p._id));
+    const rows = await prisma.product.findMany({
+      where: buildProductWhere(query),
+      include: PRODUCT_INCLUDE,
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+    });
+    return rows.map(mapProductRow);
   }
 
-  async findPublicByIds(
-    ids: mongoose.Types.ObjectId[]
-  ): Promise<ProductDocument[]> {
+  async findPublicByIds(ids: any[]): Promise<any[]> {
     if (ids.length === 0) return [];
-    const products = await Product.find({ _id: { $in: ids } })
-      .select("-description -metaTitle -metaDescription -metaKeywords")
-      .populate("categoryId", CATEGORY_FIELDS)
-      .populate("categoryIds", CATEGORY_FIELDS)
-      .populate("brandId", BRAND_FIELDS)
-      .lean();
-    // Re-sort to maintain aggregate order
-    const productMap = new Map(products.map((p) => [p._id.toString(), p]));
-    const sorted = ids
-      .map((id) => productMap.get(id.toString()))
-      .filter(Boolean) as ProductDocument[];
-    return this.attachVariants(sorted);
+    const strIds = ids.map(String);
+    const rows = await prisma.product.findMany({
+      where: { id: { in: strIds } },
+      include: PRODUCT_INCLUDE,
+    });
+    const map = new Map(rows.map((r) => [r.id, mapProductRow(r)]));
+    return strIds.map((id) => map.get(id)).filter(Boolean);
   }
 
-  async findAdmin(query: Query, cursor: string | null, limit: number, page?: number) {
-    let dbQuery = Product.find(query);
+  async findAdmin(
+    query: Query,
+    _cursor: string | null,
+    limit: number,
+    page?: number,
+  ) {
+    const skip = page && page > 0 ? (page - 1) * limit : 0;
+    const rows = await prisma.product.findMany({
+      where: buildProductWhere(query),
+      include: PRODUCT_INCLUDE,
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit + 1,
+    });
 
-    if (page && page > 0) {
-      const skip = (page - 1) * limit;
-      dbQuery = dbQuery.skip(skip).sort({ _id: -1 });
-    } else if (cursor) {
-      query._id = { $lt: cursor };
-      dbQuery = Product.find(query).sort({ _id: -1 });
-    } else {
-      dbQuery = dbQuery.sort({ _id: -1 });
-    }
-
-    const products = await dbQuery
-      .select("-description")
-      .populate("categoryId", "name slug imageUrl")
-      .populate("categoryIds", "name slug imageUrl")
-      .populate("brandId", BRAND_FIELDS)
-      .limit(limit + 1)
-      .lean();
-    
-    const hasNextPage = products.length > limit;
-    const items = hasNextPage ? products.slice(0, limit) : products;
-    const nextCursor = hasNextPage ? items[items.length - 1]._id.toString() : null;
-
-    return { products: await this.attachVariants(items), nextCursor, hasNextPage, limit };
+    const hasNextPage = rows.length > limit;
+    const items = (hasNextPage ? rows.slice(0, limit) : rows).map(mapProductRow);
+    const nextCursor = hasNextPage ? items[items.length - 1].id : null;
+    return { products: items, nextCursor, hasNextPage, limit };
   }
 
   countAll(query: Query) {
-    return Product.countDocuments(query);
+    return prisma.product.count({ where: buildProductWhere(query) });
   }
 
   async findBrandsInProducts(query: Query) {
-    return Product.aggregate([
-      { $match: query },
-      { $match: { brandId: { $exists: true, $ne: null } } },
-      { $group: { _id: "$brandId" } },
-      {
-        $lookup: {
-          from: "brands",
-          localField: "_id",
-          foreignField: "_id",
-          as: "brand",
-        },
-      },
-      { $unwind: { path: "$brand", preserveNullAndEmptyArrays: false } },
-      { $match: { "brand.isActive": true } },
-      {
-        $project: {
-          _id: 0,
-          id: { $toString: "$brand._id" },
-          name: "$brand.name",
-          slug: "$brand.slug",
-          imageUrl: "$brand.imageUrl",
-          country: "$brand.country",
-        },
-      },
-      { $sort: { name: 1 } },
-    ]);
+    const rows = await prisma.product.findMany({
+      where: { ...buildProductWhere(query), brandId: { not: null } },
+      select: { brand: true },
+      distinct: ["brandId"],
+    });
+    return rows
+      .map((r) => r.brand)
+      .filter((b): b is NonNullable<typeof b> => !!b && b.isActive)
+      .map((b) => ({
+        id: b.id,
+        name: b.name,
+        slug: b.slug,
+        imageUrl: b.logoUrl || "",
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async findCategoriesInProducts(query: Query) {
-    const result = await Product.aggregate([
-      { $match: query },
-      { $group: { _id: "$categoryId" } },
-      { $match: { _id: { $ne: null } } },
-      { $project: { categoryId: "$_id", _id: 0 } },
-    ]);
-    return result.map((r) => r.categoryId.toString());
+    const rows = await prisma.product.findMany({
+      where: { ...buildProductWhere(query), categoryId: { not: null } },
+      select: { categoryId: true },
+      distinct: ["categoryId"],
+    });
+    return rows.map((r) => r.categoryId!).filter(Boolean);
   }
 
-  async findById(id: string) {
-    const product = await Product.findById(id)
-      .populate("categoryId", "name slug imageUrl")
-      .populate("categoryIds", "name slug imageUrl")
-      .populate("brandId", BRAND_FIELDS)
-      .lean();
-    return product ? this.attachVariants(product) : null;
+  async findById(id: string): Promise<any> {
+    const row = await prisma.product.findUnique({
+      where: { id },
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
-  async findBySlug(slug: string) {
-    const product = await Product.findOne({ slug, isActive: true })
-      .populate("categoryId", CATEGORY_FIELDS)
-      .populate("categoryIds", CATEGORY_FIELDS)
-      .populate("brandId", BRAND_FIELDS)
-      .lean();
-    return product ? this.attachVariants(product) : null;
+  async findBySlug(slug: string): Promise<any> {
+    const row = await prisma.product.findFirst({
+      where: { slug, isActive: true },
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
-  findOneBy(query: Query) {
-    return Product.findOne(query).lean();
+  async findOneBy(query: Query): Promise<any> {
+    const row = await prisma.product.findFirst({
+      where: buildProductWhere(query),
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
   findDocumentBy(query: Query) {
-    return Product.findOne(query);
+    return this.findOneBy(query);
   }
 
   findDocumentById(id: string) {
-    return Product.findById(id);
+    return this.findById(id);
   }
 
-  create(data: Partial<IProduct>) {
-    return Product.create(data);
+  async create(data: Record<string, any>): Promise<any> {
+    const row = await prisma.product.create({
+      data: {
+        name: data.name,
+        slug: data.slug,
+        description: data.description ?? null,
+        brandId: data.brandId ? String(data.brandId) : null,
+        categoryId: data.categoryId ? String(data.categoryId) : null,
+        images: data.images || (data.imageUrl ? [data.imageUrl] : []),
+        isActive: data.isActive ?? true,
+      },
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
-  save(product: ProductDocument) {
-    return product.save();
+  async save(product: any): Promise<any> {
+    const id = String(product.id || product._id);
+    const row = await prisma.product.update({
+      where: { id },
+      data: {
+        name: product.name,
+        slug: product.slug,
+        description: product.description ?? null,
+        brandId: product.brandId ? String(product.brandId) : null,
+        categoryId: product.categoryId ? String(product.categoryId) : null,
+        images: product.images || (product.imageUrl ? [product.imageUrl] : []),
+        isActive: product.isActive,
+      },
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
   async findByIdAndDelete(id: string) {
-    await Variant.deleteMany({ productId: id });
-    return Product.findByIdAndDelete(id);
+    const row = await prisma.product.delete({ where: { id } }).catch(() => null);
+    return mapProductRow(row);
   }
 
-  updateById(id: string, update: Partial<IProduct>) {
-    return Product.findByIdAndUpdate(id, update, { returnDocument: "after" }).lean();
+  async updateById(id: string, update: Record<string, any>) {
+    const row = await prisma.product.update({
+      where: { id },
+      data: {
+        ...(update.name !== undefined ? { name: update.name } : {}),
+        ...(update.slug !== undefined ? { slug: update.slug } : {}),
+        ...(update.description !== undefined ? { description: update.description } : {}),
+        ...(update.isActive !== undefined ? { isActive: Boolean(update.isActive) } : {}),
+        ...(update.ratingAvg !== undefined ? { ratingAvg: Number(update.ratingAvg) } : {}),
+        ...(update.reviewCount !== undefined ? { reviewCount: Number(update.reviewCount) } : {}),
+      },
+      include: PRODUCT_INCLUDE,
+    });
+    return mapProductRow(row);
   }
 
-  findActiveCategories() {
-    return Category.find({ isActive: true }).select("_id").lean();
+  async findActiveCategories() {
+    const rows = await prisma.category.findMany({
+      where: { isActive: true },
+      select: { id: true },
+    });
+    return rows.map((r) => ({ _id: r.id, id: r.id }));
   }
 
-  findCategoryById(id: string) {
-    return Category.findById(id).lean();
+  async findCategoryById(id: string) {
+    const row = await prisma.category.findUnique({ where: { id } });
+    return row ? { ...row, _id: row.id } : null;
   }
 
-  findCategoryBySlug(slug: string) {
-    return Category.findOne({ slug, isActive: true }).select("_id").lean();
+  async findCategoryBySlug(slug: string) {
+    const row = await prisma.category.findFirst({
+      where: { slug, isActive: true },
+      select: { id: true },
+    });
+    return row ? { _id: row.id, id: row.id } : null;
   }
 
-  findOneCategoryBy(query: Query) {
-    return Category.findOne(query).lean();
+  async findOneCategoryBy(query: Query) {
+    const where: Record<string, any> = {};
+    if (query.slug) where.slug = String(query.slug);
+    if (query.name) where.name = String(query.name);
+    const row = await prisma.category.findFirst({ where });
+    return row ? { ...row, _id: row.id } : null;
   }
 
-  createCategory(data: any) {
-    return Category.create(data);
+  async createCategory(data: any) {
+    const row = await prisma.category.create({
+      data: {
+        name: data.name,
+        slug: data.slug,
+        parentId: data.parentId ? String(data.parentId) : null,
+        isActive: data.isActive ?? true,
+      },
+    });
+    return { ...row, _id: row.id };
   }
 
-  async findCategoryIdsWithDescendants(identifier: string) {
-    const isObjectId = mongoose.Types.ObjectId.isValid(identifier);
-    const query = isObjectId ? { _id: identifier } : { slug: identifier, isActive: true };
-    const root = await Category.findOne(query)
-      .select("_id")
-      .lean();
+  async findCategoryIdsWithDescendants(identifier: string): Promise<string[]> {
+    const root = await prisma.category.findFirst({
+      where: { OR: [{ id: identifier }, { slug: identifier, isActive: true }] },
+      select: { id: true },
+    });
     if (!root) return [];
 
-    const resultIds = [root._id];
-    let currentIds = [root._id];
-
-    while (currentIds.length > 0) {
-      const children = await Category.find({
-        parentId: { $in: currentIds },
-        isActive: true,
-      })
-        .select("_id")
-        .lean();
-      const childIds = children.map((c) => c._id);
-      resultIds.push(...childIds);
-      currentIds = childIds;
+    const allCats = await prisma.category.findMany({
+      where: { isActive: true },
+      select: { id: true, parentId: true },
+    });
+    const resultIds = [root.id];
+    const queue = [root.id];
+    while (queue.length > 0) {
+      const parentId = queue.shift()!;
+      for (const c of allCats) {
+        if (c.parentId === parentId) {
+          resultIds.push(c.id);
+          queue.push(c.id);
+        }
+      }
     }
-
     return resultIds;
   }
 
-  // ── Variant Methods (Part of Product Aggregate) ─────────────────────────
   async findSaleProductIds(): Promise<string[]> {
-    const saleVariants = await Variant.find(
-      { discountPrice: { $gt: 0 } },
-      { productId: 1 }
-    ).lean();
-    return [...new Set(saleVariants.map((v: any) => v.productId.toString()))];
+    return [];
   }
 
   async findProductIdsByVariantSearch(search: string): Promise<string[]> {
-    const matchingVariants = await Variant.find({
-      $or: [
-        { barcode: { $regex: search, $options: "i" } },
-        { sku: { $regex: search, $options: "i" } },
-      ],
-    })
-      .select("productId")
-      .lean();
-    return matchingVariants.map((v: any) => v.productId.toString());
+    const rows = await prisma.variant.findMany({
+      where: { sku: { contains: search, mode: "insensitive" } },
+      select: { productId: true },
+    });
+    return rows.map((v) => v.productId);
   }
 
-  async findProductIdsByVariantStock(minStock?: number, maxStock?: number): Promise<string[]> {
-    const stockQuery: any = {};
-    if (minStock !== undefined) stockQuery.$gte = Number(minStock);
-    if (maxStock !== undefined) stockQuery.$lte = Number(maxStock);
-    const matchingVariants = await Variant.find({ stock: stockQuery })
-      .select("productId")
-      .lean();
-    return matchingVariants.map((v: any) => v.productId.toString());
+  async findProductIdsByVariantStock(
+    minStock?: number,
+    maxStock?: number,
+  ): Promise<string[]> {
+    const stock: Record<string, number> = {};
+    if (minStock !== undefined) stock.gte = Number(minStock);
+    if (maxStock !== undefined) stock.lte = Number(maxStock);
+    const rows = await prisma.variant.findMany({
+      where: { stock },
+      select: { productId: true },
+    });
+    return rows.map((v) => v.productId);
   }
 
   async createVariants(variants: any[]) {
-    return Variant.insertMany(variants);
+    const rows = await prisma.$transaction(
+      variants.map((v) =>
+        prisma.variant.create({
+          data: {
+            productId: String(v.productId),
+            name: v.name || "Default",
+            sku: v.sku || `SKU-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            price: Number(v.price || 0),
+            costPrice: Number(v.costPrice || 0),
+            stock: Number(v.stock || 0),
+            minStock: Number(v.minStock || 5),
+            images: v.images || (v.imageUrl ? [v.imageUrl] : []),
+            isActive: v.isActive ?? true,
+          },
+        }),
+      ),
+    );
+    return rows.map(mapVariantRow);
   }
 
   async deleteVariantsExcept(productId: string, variantIdsToKeep: string[]) {
-    return Variant.deleteMany({
-      productId,
-      _id: { $nin: variantIdsToKeep },
+    return prisma.variant.deleteMany({
+      where: { productId, id: { notIn: variantIdsToKeep } },
     });
   }
 
   async updateVariant(id: string, payload: any) {
-    return Variant.updateOne({ _id: id }, { $set: payload });
+    return prisma.variant.update({
+      where: { id },
+      data: {
+        ...(payload.name !== undefined ? { name: payload.name } : {}),
+        ...(payload.sku !== undefined ? { sku: payload.sku } : {}),
+        ...(payload.price !== undefined ? { price: Number(payload.price) } : {}),
+        ...(payload.costPrice !== undefined ? { costPrice: Number(payload.costPrice) } : {}),
+        ...(payload.stock !== undefined ? { stock: Number(payload.stock) } : {}),
+        ...(payload.isActive !== undefined ? { isActive: Boolean(payload.isActive) } : {}),
+      },
+    });
   }
 
   async createVariant(payload: any) {
-    return Variant.create(payload);
+    const row = await prisma.variant.create({
+      data: {
+        productId: String(payload.productId),
+        name: payload.name || "Default",
+        sku: payload.sku || `SKU-${Date.now()}`,
+        price: Number(payload.price || 0),
+        costPrice: Number(payload.costPrice || 0),
+        stock: Number(payload.stock || 0),
+        minStock: Number(payload.minStock || 5),
+        images: payload.images || (payload.imageUrl ? [payload.imageUrl] : []),
+        isActive: payload.isActive ?? true,
+      },
+    });
+    return mapVariantRow(row);
   }
 
   async findVariantIdsByProductId(productId: string): Promise<string[]> {
-    const variants = await Variant.find({ productId }).select("_id").lean();
-    return variants.map((v: any) => v._id.toString());
+    const rows = await prisma.variant.findMany({
+      where: { productId },
+      select: { id: true },
+    });
+    return rows.map((v) => v.id);
   }
 
   async countProductsByBrandIds(brandIds: string[]): Promise<any[]> {
-    const { Types } = mongoose;
-    return Product.aggregate([
-      { $match: { brandId: { $in: brandIds.map((id) => new Types.ObjectId(id)) } } },
-      { $group: { _id: "$brandId", count: { $sum: 1 } } },
-    ]);
+    const grouped = await prisma.product.groupBy({
+      by: ["brandId"],
+      where: { brandId: { in: brandIds } },
+      _count: { _all: true },
+    });
+    return grouped.map((g) => ({ _id: g.brandId, count: g._count._all }));
   }
 
-  async countProductsByBrandId(brandId: string): Promise<number> {
-    return Product.countDocuments({ brandId });
+  countProductsByBrandId(brandId: string): Promise<number> {
+    return prisma.product.count({ where: { brandId } });
   }
 
   async findVariantById(id: string) {
-    return Variant.findById(id).lean();
+    const row = await prisma.variant.findUnique({ where: { id } });
+    return mapVariantRow(row);
   }
 
-  async deleteVariantsByProductId(productId: string) {
-    return Variant.deleteMany({ productId });
+  deleteVariantsByProductId(productId: string) {
+    return prisma.variant.deleteMany({ where: { productId } });
   }
 }

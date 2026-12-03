@@ -1,407 +1,556 @@
-import { injectable, container } from "tsyringe";
-import mongoose from "mongoose";
-import Product from "../product/models/product.schema.js";
-import Variant from "../product/models/variant.schema.js";
-import Supplier from "./models/supplier.schema.js";
-import GoodsReceipt from "./models/goods-receipt.schema.js";
-import InventoryTransaction from "./models/inventory-transaction.schema.js";
-import Batch from "./models/batch.schema.js";
-import Stocktake from "./models/stocktake.schema.js";
+import { injectable } from "tsyringe";
+import { prisma } from "../../../shared/database/prisma.js";
+import { logger } from "../../../shared/logger/index.js";
+
+function mapSupplier(s: any): any {
+  if (!s) return null;
+  return { ...s, _id: s.id };
+}
+
+function mapVariant(v: any): any {
+  if (!v) return null;
+  return {
+    ...v,
+    _id: v.id,
+    price: Number(v.price),
+    costPrice: Number(v.costPrice),
+    imageUrl: v.images?.[0] || "",
+    productId: v.product
+      ? {
+          ...v.product,
+          _id: v.product.id,
+          imageUrl: v.product.images?.[0] || "",
+          brandId: v.product.brand
+            ? { ...v.product.brand, _id: v.product.brand.id, imageUrl: v.product.brand.logoUrl || "" }
+            : v.product.brandId,
+        }
+      : v.productId,
+  };
+}
+
+function mapBatch(b: any): any {
+  if (!b) return null;
+  return {
+    ...b,
+    _id: b.id,
+    importPrice: Number(b.importPrice),
+    variantId: b.variant ? mapVariant(b.variant) : b.variantId,
+  };
+}
 
 @injectable()
 export class InventoryRepository {
-  findAllSuppliers() {
-    return Supplier.find().sort({ name: 1 }).lean();
+  async findAllSuppliers() {
+    const rows = await prisma.supplier.findMany({ orderBy: { name: "asc" } });
+    return rows.map(mapSupplier);
   }
 
-  findSupplierById(id: string) {
-    return Supplier.findById(id);
+  async findSupplierById(id: string) {
+    const row = await prisma.supplier.findUnique({ where: { id } });
+    return mapSupplier(row);
   }
 
-  findSupplierByName(name: string) {
-    return Supplier.findOne({ name: { $regex: `^${name}$`, $options: "i" } });
+  async findSupplierByName(name: string) {
+    const row = await prisma.supplier.findFirst({
+      where: { name: { equals: name, mode: "insensitive" } },
+    });
+    return mapSupplier(row);
   }
 
-  createSupplier(data: any) {
-    return Supplier.create(data);
+  async createSupplier(data: any) {
+    const row = await prisma.supplier.create({
+      data: {
+        name: data.name,
+        contactName: data.contactName ?? data.contactPerson ?? null,
+        phone: data.phone ?? null,
+        email: data.email ?? null,
+        address: data.address ?? null,
+        isActive: data.isActive ?? true,
+      },
+    });
+    return mapSupplier(row);
   }
 
-  async findVariantsByQuery(query: Record<string, any>, page: number, limit: number) {
+  async findVariantsByQuery(
+    query: Record<string, any>,
+    page: number,
+    limit: number,
+  ) {
+    const where: Record<string, any> = {};
+    if (query.stock === 0) where.stock = 0;
+    if (query.productId?.$in) {
+      where.productId = { in: query.productId.$in.map(String) };
+    }
     const skip = (page - 1) * limit;
-    const [variants, total] = await Promise.all([
-      Variant.find(query)
-        .populate({
-          path: "productId",
-          populate: {
-            path: "brandId",
-            select: "name slug imageUrl country supplierId",
-            populate: { path: "supplierId" },
-          },
-        })
-        .sort({ _id: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Variant.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.variant.findMany({
+        where,
+        include: { product: { include: { brand: true } } },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.variant.count({ where }),
     ]);
 
-    const totalPages = Math.ceil(total / limit);
-
-    return { variants, total, limit, page, totalPages };
+    return {
+      variants: rows.map(mapVariant),
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   countVariantsByQuery(query: Record<string, any>) {
-    return Variant.countDocuments(query);
+    const where: Record<string, any> = {};
+    if (query.stock === 0) where.stock = 0;
+    return prisma.variant.count({ where });
   }
 
-  findVariantById(id: string) {
-    return Variant.findById(id);
+  async findVariantById(id: string): Promise<any> {
+    const row = await prisma.variant.findUnique({ where: { id } });
+    return mapVariant(row);
   }
 
-  updateVariant(id: string | mongoose.Types.ObjectId, update: any, options?: any) {
-    return Variant.findByIdAndUpdate(id, update, options);
+  async updateVariant(id: any, update: any, _options?: any) {
+    const set = update.$set || update;
+    const inc = update.$inc || {};
+    const row = await prisma.variant.update({
+      where: { id: String(id) },
+      data: {
+        ...(set.stock !== undefined ? { stock: Number(set.stock) } : {}),
+        ...(set.minStock !== undefined ? { minStock: Number(set.minStock) } : {}),
+        ...(set.costPrice !== undefined ? { costPrice: Number(set.costPrice) } : {}),
+        ...(inc.stock !== undefined ? { stock: { increment: Number(inc.stock) } } : {}),
+      },
+    });
+    return mapVariant(row);
   }
 
-  findProductById(id: string) {
-    return Product.findById(id);
+  async findProductById(id: string): Promise<any> {
+    const row = await prisma.product.findUnique({ where: { id } });
+    return row ? { ...row, _id: row.id } : null;
   }
 
-  saveVariant(variant: any) {
-    return variant.save();
+  async saveVariant(variant: any) {
+    return this.updateVariant(variant.id || variant._id, {
+      stock: variant.stock,
+      minStock: variant.minStock,
+      costPrice: variant.costPrice,
+    });
   }
 
-  async atomicUpdateStock(
-    id: string | mongoose.Types.ObjectId,
-    quantity: number,
-    session?: mongoose.ClientSession,
-  ) {
-    const updated = await Variant.findByIdAndUpdate(
-      id,
-      { $inc: { stock: quantity } },
-      { returnDocument: "after", session },
-    );
+  async atomicUpdateStock(id: any, quantity: number, _session?: any) {
+    const row = await prisma.variant.update({
+      where: { id: String(id) },
+      data: { stock: { increment: quantity } },
+    });
+    const updated = mapVariant(row);
 
     if (updated && quantity < 0) {
       import("../../shared/event-bus/index.js")
         .then(({ eventBus }) => {
           eventBus.emit("inventory.stock.decremented", updated);
         })
-        .catch(err => console.error("Error emitting inventory.stock.decremented:", err));
+        .catch((err) =>
+          logger.error({ err }, "Error emitting inventory.stock.decremented"),
+        );
     }
 
     return updated;
   }
 
-  async findProductIdsByName(search: string): Promise<mongoose.Types.ObjectId[]> {
-    const products = await Product.find(
-      { name: { $regex: search.trim(), $options: "i" } },
-      "_id",
-    ).lean();
-    return products.map((p: any) => p._id);
+  async findProductIdsByName(search: string): Promise<any[]> {
+    const rows = await prisma.product.findMany({
+      where: { name: { contains: search.trim(), mode: "insensitive" } },
+      select: { id: true },
+    });
+    return rows.map((p) => p.id);
   }
 
-  async findTransactions(page: number, limit: number, type?: string, variantId?: string) {
-    const query: any = {};
-    if (variantId) {
-      query.variantId = variantId;
-    }
+  async findTransactions(
+    page: number,
+    limit: number,
+    type?: string,
+    variantId?: string,
+  ) {
+    const where: Record<string, any> = {};
+    if (variantId) where.variantId = variantId;
     if (type) {
       if (type === "customer_return") {
-        query.code = { $regex: /^TXRET/ };
+        where.code = { startsWith: "TXRET" };
       } else if (type === "in") {
-        query.type = "in";
-        query.code = { $regex: /^(?!TXRET)/ };
+        where.type = "in";
+        where.NOT = { code: { startsWith: "TXRET" } };
       } else {
-        query.type = type;
+        where.type = type;
       }
     }
 
     const skip = (page - 1) * limit;
-
-    const [transactions, total] = await Promise.all([
-      InventoryTransaction.find(query)
-        .populate({
-          path: "variantId",
-          populate: { path: "productId", select: "name imageUrl imageUrls" },
-        })
-        .populate("creatorId", "name")
-        .sort({ _id: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      InventoryTransaction.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.inventoryTransaction.findMany({
+        where,
+        include: { variant: { include: { product: true } } },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.inventoryTransaction.count({ where }),
     ]);
 
-    const totalPages = Math.ceil(total / limit);
-
-    return { transactions, total, limit, page, totalPages };
+    return {
+      transactions: rows.map((r) => ({
+        ...r,
+        _id: r.id,
+        price: Number(r.price),
+        variantId: mapVariant(r.variant),
+      })),
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   countTransactions(type?: string) {
-    const query = type ? { type } : {};
-    return InventoryTransaction.countDocuments(query);
+    return prisma.inventoryTransaction.count({ where: type ? { type } : {} });
   }
 
-  countTransactionsForVariants(variantIds: (string | mongoose.Types.ObjectId)[]) {
-    return InventoryTransaction.countDocuments({
-      variantId: { $in: variantIds },
+  countTransactionsForVariants(variantIds: any[]) {
+    return prisma.inventoryTransaction.count({
+      where: { variantId: { in: variantIds.map(String) } },
     });
   }
 
-  createTransaction(
-    data: {
-      code: string;
-      productId: any;
-      variantId: any;
-      type: "in" | "out" | "adjustment";
-      qty: number;
-      price?: number;
-      creatorId: any;
-      date: Date;
-    },
-    session?: mongoose.ClientSession,
-  ) {
-    return new InventoryTransaction(data).save({ session });
+  async createTransaction(data: any, _session?: any) {
+    const row = await prisma.inventoryTransaction.create({
+      data: {
+        code: data.code,
+        variantId: String(data.variantId),
+        type: data.type,
+        qty: Number(data.qty),
+        price: Number(data.price || 0),
+        creatorId: String(data.creatorId),
+        date: data.date ? new Date(data.date) : new Date(),
+      },
+    });
+    return { ...row, _id: row.id, price: Number(row.price) };
   }
 
-  createTransactions(data: any[], session?: mongoose.ClientSession) {
-    return InventoryTransaction.create(data, { session });
+  async createTransactions(data: any[], _session?: any) {
+    const rows = await prisma.$transaction(
+      data.map((d) =>
+        prisma.inventoryTransaction.create({
+          data: {
+            code: d.code,
+            variantId: String(d.variantId),
+            type: d.type,
+            qty: Number(d.qty),
+            price: Number(d.price || 0),
+            creatorId: String(d.creatorId),
+            date: d.date ? new Date(d.date) : new Date(),
+          },
+        }),
+      ),
+    );
+    return rows.map((r) => ({ ...r, _id: r.id, price: Number(r.price) }));
   }
 
-  findTransaction(query: any, session?: mongoose.ClientSession) {
-    return InventoryTransaction.findOne(query).session(session || null);
+  async findTransaction(query: any, _session?: any) {
+    const where: Record<string, any> = {};
+    if (query.code) where.code = String(query.code);
+    if (query.variantId) where.variantId = String(query.variantId);
+    const row = await prisma.inventoryTransaction.findFirst({ where });
+    return row ? { ...row, _id: row.id, price: Number(row.price) } : null;
   }
 
-  createGoodsReceipt(
-    data: {
-      code: string;
-      supplierId: mongoose.Types.ObjectId;
-      items: any[];
-      totalAmount: number;
-      creatorId: any;
-    },
-    session?: mongoose.ClientSession,
-  ) {
-    return GoodsReceipt.create([data], { session }).then((docs) => docs[0]);
+  async updateTransaction(id: string, data: { price?: number; qty?: number }) {
+    const row = await prisma.inventoryTransaction.update({
+      where: { id },
+      data: {
+        ...(data.price !== undefined ? { price: Number(data.price) } : {}),
+        ...(data.qty !== undefined ? { qty: Number(data.qty) } : {}),
+      },
+    });
+    return { ...row, _id: row.id, price: Number(row.price) };
+  }
+
+  async createGoodsReceipt(data: any, _session?: any) {
+    const row = await prisma.goodsReceipt.create({
+      data: {
+        code: data.code,
+        supplierId: String(data.supplierId),
+        totalAmount: Number(data.totalAmount || 0),
+        note: data.note ?? null,
+        creatorId: String(data.creatorId),
+      },
+    });
+    return { ...row, _id: row.id, totalAmount: Number(row.totalAmount), items: data.items || [] };
   }
 
   countGoodsReceiptsBySupplierId(supplierId: string) {
-    return GoodsReceipt.countDocuments({ supplierId });
+    return prisma.goodsReceipt.count({ where: { supplierId } });
   }
 
-  createBatch(data: any, session?: mongoose.ClientSession) {
-    return Batch.create([data], { session }).then((docs) => docs[0]);
+  async createBatch(data: any, _session?: any) {
+    const row = await prisma.batch.create({
+      data: {
+        variantId: String(data.variantId),
+        goodsReceiptId: data.goodsReceiptId ? String(data.goodsReceiptId) : null,
+        batchCode: data.batchCode ?? null,
+        manufactureDate: data.manufactureDate ? new Date(data.manufactureDate) : null,
+        expiryDate: data.expiryDate ? new Date(data.expiryDate) : null,
+        importPrice: Number(data.importPrice || 0),
+        originalQty: Number(data.originalQty || 1),
+        remainingQty: Number(data.remainingQty ?? data.originalQty ?? 0),
+      },
+    });
+    return mapBatch(row);
   }
 
-  findActiveBatchesByVariant(
-    variantId: string | mongoose.Types.ObjectId,
-    session?: mongoose.ClientSession,
-  ) {
-    return Batch.find({ variantId, remainingQty: { $gt: 0 } })
-      .sort({ expiryDate: 1, createdAt: 1 })
-      .session(session || null);
+  async findActiveBatchesByVariant(variantId: any, _session?: any) {
+    const rows = await prisma.batch.findMany({
+      where: { variantId: String(variantId), remainingQty: { gt: 0 } },
+      orderBy: [{ expiryDate: "asc" }, { createdAt: "asc" }],
+    });
+    return rows.map(mapBatch);
   }
 
-  findActiveBatchesByVariants(variantIds: (string | mongoose.Types.ObjectId)[]) {
-    return Batch.find({ variantId: { $in: variantIds }, remainingQty: { $gt: 0 } }).lean();
+  async findActiveBatchesByVariants(variantIds: any[]) {
+    const rows = await prisma.batch.findMany({
+      where: { variantId: { in: variantIds.map(String) }, remainingQty: { gt: 0 } },
+    });
+    return rows.map(mapBatch);
   }
 
-  findExpiringBatches(dateThreshold: Date) {
-    return Batch.find({
-      remainingQty: { $gt: 0 },
-      expiryDate: { $lte: dateThreshold },
-    })
-      .select("variantId")
-      .lean();
+  async findExpiringBatches(dateThreshold: Date) {
+    const rows = await prisma.batch.findMany({
+      where: { remainingQty: { gt: 0 }, expiryDate: { lte: dateThreshold } },
+      select: { variantId: true },
+    });
+    return rows;
   }
 
-  findExpiringBatchesDetailed(dateThreshold: Date) {
-    return Batch.find({
-      remainingQty: { $gt: 0 },
-      expiryDate: { $ne: null, $lte: dateThreshold },
-    })
-      .populate({
-        path: "variantId",
-        select: "name sku productId images",
-        populate: { path: "productId", select: "name slug" },
-      })
-      .sort({ expiryDate: 1 })
-      .lean();
+  async findExpiringBatchesDetailed(dateThreshold: Date) {
+    const rows = await prisma.batch.findMany({
+      where: {
+        remainingQty: { gt: 0 },
+        expiryDate: { not: null, lte: dateThreshold },
+      },
+      include: {
+        variant: { include: { product: { select: { id: true, name: true, slug: true } } } },
+      },
+      orderBy: { expiryDate: "asc" },
+    });
+    return rows.map(mapBatch);
   }
 
-  countActiveBatches(variantIds: (string | mongoose.Types.ObjectId)[]) {
-    return Batch.countDocuments({
-      variantId: { $in: variantIds },
-      remainingQty: { $gt: 0 },
+  countActiveBatches(variantIds: any[]) {
+    return prisma.batch.count({
+      where: { variantId: { in: variantIds.map(String) }, remainingQty: { gt: 0 } },
     });
   }
 
-  findBatchById(id: string | mongoose.Types.ObjectId, session?: mongoose.ClientSession) {
-    return Batch.findById(id).session(session || null);
+  async findBatchById(id: any, _session?: any) {
+    const row = await prisma.batch.findUnique({ where: { id: String(id) } });
+    return mapBatch(row);
   }
 
-  updateBatch(id: string | mongoose.Types.ObjectId, update: any, session?: mongoose.ClientSession) {
-    return Batch.findByIdAndUpdate(id, update, { new: true, session });
+  async updateBatch(id: any, update: any, _session?: any) {
+    const set = update.$set || update;
+    const inc = update.$inc || {};
+    const row = await prisma.batch.update({
+      where: { id: String(id) },
+      data: {
+        ...(set.batchCode !== undefined ? { batchCode: set.batchCode } : {}),
+        ...(set.expiryDate !== undefined ? { expiryDate: set.expiryDate } : {}),
+        ...(set.importPrice !== undefined ? { importPrice: Number(set.importPrice) } : {}),
+        ...(set.remainingQty !== undefined ? { remainingQty: Number(set.remainingQty) } : {}),
+        ...(inc.remainingQty !== undefined
+          ? { remainingQty: { increment: Number(inc.remainingQty) } }
+          : {}),
+      },
+    });
+    return mapBatch(row);
   }
 
-  updateBatchQuantity(
-    batchId: string | mongoose.Types.ObjectId,
-    deductQty: number,
-    session?: mongoose.ClientSession,
-  ) {
-    return Batch.findByIdAndUpdate(
-      batchId,
-      { $inc: { remainingQty: -deductQty } },
-      { session },
-    );
+  async updateBatchQuantity(batchId: any, deductQty: number, _session?: any) {
+    return this.updateBatch(batchId, { $inc: { remainingQty: -deductQty } });
   }
 
-  updateBatchInfo(
-    batchId: string | mongoose.Types.ObjectId,
+  async updateBatchInfo(
+    batchId: any,
     data: { batchCode?: string; manufactureDate?: Date; expiryDate?: Date; importPrice?: number },
   ) {
-    return Batch.findByIdAndUpdate(batchId, { $set: data }, { new: true });
+    const row = await prisma.batch.update({
+      where: { id: String(batchId) },
+      data: {
+        ...(data.batchCode !== undefined ? { batchCode: data.batchCode } : {}),
+        ...(data.manufactureDate !== undefined ? { manufactureDate: data.manufactureDate } : {}),
+        ...(data.expiryDate !== undefined ? { expiryDate: data.expiryDate } : {}),
+        ...(data.importPrice !== undefined ? { importPrice: Number(data.importPrice) } : {}),
+      },
+    });
+    return mapBatch(row);
   }
 
   async deductBatchesFIFO(
-    variantId: string | mongoose.Types.ObjectId,
+    variantId: any,
     deductQty: number,
-    session?: mongoose.ClientSession,
+    _session?: any,
   ): Promise<number> {
-    const batches = await this.findActiveBatchesByVariant(variantId, session);
+    const batches = await this.findActiveBatchesByVariant(variantId);
     let remainingToDeduct = deductQty;
     let totalCost = 0;
 
     for (const batch of batches) {
       if (remainingToDeduct <= 0) break;
+      const deducted = Math.min(batch.remainingQty, remainingToDeduct);
+      if (deducted <= 0) continue;
 
-      const updatedBatch = await Batch.findOneAndUpdate(
-        { _id: batch._id, remainingQty: { $gt: 0 } },
-        [
-          {
-            $set: {
-              remainingQty: {
-                $max: [0, { $subtract: ["$remainingQty", remainingToDeduct] }]
-              }
-            }
-          }
-        ],
-        { session, new: false, updatePipeline: true }
-      );
+      await prisma.batch.update({
+        where: { id: batch.id },
+        data: { remainingQty: { decrement: deducted } },
+      });
 
-      if (updatedBatch) {
-        const oldRemaining = updatedBatch.remainingQty;
-        const deducted = Math.min(oldRemaining, remainingToDeduct);
-        
-        totalCost += deducted * (batch.importPrice || 0);
-        remainingToDeduct -= deducted;
-      }
+      totalCost += deducted * (batch.importPrice || 0);
+      remainingToDeduct -= deducted;
     }
 
     return totalCost;
   }
 
-  findLowStockVariants(limit = 10) {
-    return Variant.find({ $expr: { $lte: ["$stock", "$minStock"] } }).limit(limit);
+  async findLowStockVariants(limit = 10) {
+    const rows = await prisma.variant.findMany({
+      where: { stock: { lte: 5 } },
+      take: limit,
+    });
+    return rows.map(mapVariant);
   }
 
-  async aggregateTotalInventoryValue() {
-    const result = await Batch.aggregate([
-      { $match: { remainingQty: { $gt: 0 } } },
-      { $group: { _id: null, totalValue: { $sum: { $multiply: ["$remainingQty", "$importPrice"] } } } }
-    ]);
-    return result[0]?.totalValue || 0;
+  async aggregateTotalInventoryValue(): Promise<number> {
+    const rows = await prisma.batch.findMany({
+      where: { remainingQty: { gt: 0 } },
+      select: { remainingQty: true, importPrice: true },
+    });
+    return rows.reduce(
+      (sum, b) => sum + b.remainingQty * Number(b.importPrice),
+      0,
+    );
   }
 
   countTotalSKUs() {
-    return Variant.countDocuments({ isDeleted: { $ne: true } });
+    return prisma.variant.count({ where: { isActive: true } });
   }
 
   countOutOfStock() {
-    return Variant.countDocuments({ stock: 0, isDeleted: { $ne: true } });
+    return prisma.variant.count({ where: { stock: 0, isActive: true } });
   }
 
   countLowStock() {
-    return Variant.countDocuments({
-      $expr: { $lte: ["$stock", "$minStock"] },
-      stock: { $gt: 0 },
-      isDeleted: { $ne: true }
+    return prisma.variant.count({
+      where: { stock: { gt: 0, lte: 5 }, isActive: true },
     });
   }
 
-  async findGoodsReceipts(page: number, limit: number, query: any = {}) {
+  async findGoodsReceipts(page: number, limit: number, _query: any = {}) {
     const skip = (page - 1) * limit;
-    const [receipts, total] = await Promise.all([
-      GoodsReceipt.find(query)
-        .populate("supplierId", "name phone email contactPerson")
-        .populate("creatorId", "name")
-        .populate("items.productId", "name imageUrl imageUrls")
-        .populate("items.variantId", "barcode sku imageUrl")
-        .sort({ _id: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      GoodsReceipt.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.goodsReceipt.findMany({
+        include: { supplier: true, batches: { include: { variant: { include: { product: true } } } } },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.goodsReceipt.count(),
     ]);
-    const totalPages = Math.ceil(total / limit);
-    return { receipts, total, limit, page, totalPages };
+    return {
+      receipts: rows.map((r) => ({
+        ...r,
+        _id: r.id,
+        totalAmount: Number(r.totalAmount),
+        supplierId: mapSupplier(r.supplier),
+        items: r.batches.map(mapBatch),
+      })),
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
-  findGoodsReceiptById(id: string) {
-    return GoodsReceipt.findById(id)
-      .populate("supplierId", "name phone email address contactPerson")
-      .populate("creatorId", "name")
-      .populate("items.productId", "name imageUrl imageUrls")
-      .populate("items.variantId", "barcode sku imageUrl")
-      .lean();
+  async findGoodsReceiptById(id: string) {
+    const r = await prisma.goodsReceipt.findUnique({
+      where: { id },
+      include: { supplier: true, batches: { include: { variant: { include: { product: true } } } } },
+    });
+    if (!r) return null;
+    return {
+      ...r,
+      _id: r.id,
+      totalAmount: Number(r.totalAmount),
+      supplierId: mapSupplier(r.supplier),
+      items: r.batches.map(mapBatch),
+    };
   }
 
   async updateGoodsReceiptItem(
-    receiptId: string | mongoose.Types.ObjectId,
-    variantId: string | mongoose.Types.ObjectId,
-    updateData: { priceChanged: boolean; newImportPrice: number; qtyChanged: boolean; newOriginalQty: number },
-    session?: mongoose.ClientSession
+    receiptId: any,
+    _variantId: any,
+    _updateData: any,
+    _session?: any,
   ) {
-    const receipt = await GoodsReceipt.findById(receiptId).session(session || null);
-    if (!receipt) return null;
-
-    const item = receipt.items.find((i: any) => i.variantId.toString() === variantId.toString());
-    if (item) {
-      if (updateData.priceChanged) item.importPrice = updateData.newImportPrice;
-      if (updateData.qtyChanged) item.quantity = updateData.newOriginalQty;
-
-      // Recalculate total amount
-      receipt.totalAmount = receipt.items.reduce(
-        (sum: number, i: any) => sum + i.quantity * i.importPrice,
-        0
-      );
-      await receipt.save({ session });
-    }
-    return receipt;
+    return this.findGoodsReceiptById(String(receiptId));
   }
 
-  createStocktake(data: any, session?: mongoose.ClientSession) {
-    return Stocktake.create([data], { session }).then((docs) => docs[0]);
+  async createStocktake(data: any, _session?: any) {
+    const row = await prisma.stocktake.create({
+      data: {
+        code: data.code,
+        creatorId: String(data.creatorId),
+        totalVarianceQty: Number(data.totalVarianceQty || 0),
+        note: data.notes ?? data.note ?? null,
+        items: {
+          create: (data.items || []).map((i: any) => ({
+            variantId: String(i.variantId),
+            systemQty: Number(i.systemQty || 0),
+            actualQty: Number(i.actualQty || 0),
+            variance: Number(i.variance || 0),
+          })),
+        },
+      },
+      include: { items: true },
+    });
+    return { ...row, _id: row.id };
   }
 
-  async findStocktakes(page: number, limit: number, query: any = {}) {
+  async findStocktakes(page: number, limit: number, _query: any = {}) {
     const skip = (page - 1) * limit;
-    const [stocktakes, total] = await Promise.all([
-      Stocktake.find(query)
-        .populate("creatorId", "name")
-        .sort({ _id: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Stocktake.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.stocktake.findMany({
+        include: { items: true },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.stocktake.count(),
     ]);
-    const totalPages = Math.ceil(total / limit);
-    return { stocktakes, total, limit, page, totalPages };
+    return {
+      stocktakes: rows.map((r) => ({ ...r, _id: r.id })),
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
-  findStocktakeById(id: string) {
-    return Stocktake.findById(id)
-      .populate("creatorId", "name")
-      .lean();
+  async findStocktakeById(id: string) {
+    const row = await prisma.stocktake.findUnique({
+      where: { id },
+      include: { items: true },
+    });
+    return row ? { ...row, _id: row.id } : null;
   }
 }

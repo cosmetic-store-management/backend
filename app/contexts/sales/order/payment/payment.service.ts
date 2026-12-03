@@ -384,7 +384,7 @@ export class PaymentService {
 
 // --- REFUND PAYMENT ---
   refundPayment = async (orderId: string, session?: mongoose.ClientSession) => {
-  const order = await this.orderRepo.findOrderById(orderId).session(session || null);
+  const order = await this.orderRepo.findOrderById(orderId);
   if (!order) throw notFound("Order not found");
 
   if (order.paymentStatus !== "paid") {

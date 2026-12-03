@@ -119,7 +119,7 @@ export class UserService {
     const session = await mongoose.startSession();
     session.startTransaction();
     try {
-      const user = await this.userRepo.findById(userId).session(session);
+      const user = await this.userRepo.findById(userId);
       if (!user) throw notFound("User not found");
       if (data.name !== undefined) user.name = data.name;
       if (data.phone !== undefined && data.phone !== user.phone) {
@@ -166,7 +166,7 @@ export class UserService {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
     if (!user.addresses) user.addresses = [];
-    if (data.isDefault) user.addresses.forEach((a) => (a.isDefault = false));
+    if (data.isDefault) user.addresses.forEach((a: any) => (a.isDefault = false));
     else if (user.addresses.length === 0) data.isDefault = true;
     (user.addresses as any[]).push(data);
     await this.userRepo.save(user);
@@ -177,9 +177,9 @@ export class UserService {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
     if (!user.addresses) user.addresses = [];
-    const address = user.addresses.find((a) => a._id?.toString() === addressId);
+    const address = user.addresses.find((a: any) => a._id?.toString() === addressId);
     if (!address) throw notFound("Address not found");
-    if (data.isDefault) user.addresses.forEach((a) => (a.isDefault = false));
+    if (data.isDefault) user.addresses.forEach((a: any) => (a.isDefault = false));
     address.province = data.province;
     address.district = data.district;
     address.ward = data.ward;
@@ -192,7 +192,7 @@ export class UserService {
   async deleteAddress(userId: string, addressId: string) {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
-    const addrIndex = user.addresses.findIndex((a) => a._id?.toString() === addressId);
+    const addrIndex = user.addresses.findIndex((a: any) => a._id?.toString() === addressId);
     if (addrIndex === -1) throw notFound("Address not found");
     const isDefault = user.addresses[addrIndex].isDefault;
     user.addresses.splice(addrIndex, 1);
@@ -468,7 +468,7 @@ export class UserService {
     if (!user) throw notFound("User not found");
     const productObjectId = new mongoose.Types.ObjectId(productId);
     const favorites = user.favorites || [];
-    const index = favorites.findIndex((id) => id.toString() === productId);
+    const index = favorites.findIndex((id: any) => id.toString() === productId);
     if (index !== -1) favorites.splice(index, 1);
     else favorites.push(productObjectId);
     user.favorites = favorites;
@@ -493,7 +493,7 @@ export class UserService {
     if (!user) throw notFound("User not found");
     const productObjectId = new mongoose.Types.ObjectId(productId);
     const viewed = user.recentlyViewed || [];
-    const index = viewed.findIndex((id) => id.toString() === productId);
+    const index = viewed.findIndex((id: any) => id.toString() === productId);
     if (index !== -1) viewed.splice(index, 1);
     viewed.unshift(productObjectId);
     if (viewed.length > 20) viewed.pop();
@@ -506,7 +506,7 @@ export class UserService {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
     const viewed = user.recentlyViewed || [];
-    const index = viewed.findIndex((id) => id.toString() === productId);
+    const index = viewed.findIndex((id: any) => id.toString() === productId);
     if (index !== -1) { viewed.splice(index, 1); user.recentlyViewed = viewed; await this.userRepo.save(user); }
     return { success: true };
   }
@@ -556,12 +556,12 @@ export class UserService {
   }
 
   async getUserEmail(userId: string): Promise<{ email: string | null }> {
-    const user = await this.userRepo.findById(userId as any, "email").lean();
+    const user = await this.userRepo.findById(userId as any, "email");
     return { email: user?.email || null };
   }
 
   async getUserPoints(userId: string): Promise<number> {
-    const user = await this.userRepo.findById(userId as any, "points").lean();
+    const user = await this.userRepo.findById(userId as any, "points");
     return user?.points || 0;
   }
 }

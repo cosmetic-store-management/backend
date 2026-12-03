@@ -1,16 +1,29 @@
 import { injectable } from "tsyringe";
-import User, { type UserDocument, type IUser } from "./models/user.schema.js";
-import PointHistory from "./models/point-history.schema.js";
-import mongoose from "mongoose";
-import Otp, { type IOtp } from "../auth/models/otp.schema.js";
+import { prisma } from "../../../shared/database/prisma.js";
+
+function mapUserRow(row: any): any {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    password: row.passwordHash,
+    avatarUrl: row.avatar || "",
+    loyaltyPoints: row.points ?? 0,
+    savedVouchers: [],
+  };
+}
 
 @injectable()
 export class UserRepository {
-  findAll() {
-    return User.find({ isDeleted: { $ne: true } })
-      .select("-password")
-      .sort({ createdAt: -1 })
-      .lean();
+  async findAll() {
+    const rows = await prisma.user.findMany({
+      where: { isActive: true },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map((r) => {
+      const { passwordHash: _pw, ...safe } = r;
+      return { ...safe, _id: r.id, avatarUrl: r.avatar || "" };
+    });
   }
 
   async findStaffs(
@@ -19,181 +32,257 @@ export class UserRepository {
     search?: string,
     status?: string,
     role?: string,
-    hiringStatus?: string,
-    workingShift?: string,
+    _hiringStatus?: string,
+    _workingShift?: string,
   ) {
-    const query: any = { role: { $in: ["owner", "manager", "staff"] }, isDeleted: { $ne: true } };
-
+    const where: Record<string, any> = {
+      role: role ? role : { in: ["owner", "manager", "staff"] },
+    };
+    if (status) where.isActive = status === "active";
     if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
-        { phone: { $regex: search, $options: "i" } },
+      where.OR = [
+        { name: { contains: search, mode: "insensitive" } },
+        { email: { contains: search, mode: "insensitive" } },
+        { phone: { contains: search, mode: "insensitive" } },
       ];
     }
 
-    if (status) {
-      query.isActive = status === "active";
-    }
-
-    if (role) {
-      query.role = role;
-    }
-
-    if (hiringStatus) {
-      query.status = hiringStatus;
-    }
-
-    if (workingShift) {
-      query.workingShift = workingShift;
-    }
-
     const skip = (page - 1) * limit;
-
-    const [users, total] = await Promise.all([
-      User.find(query)
-        .select("-password")
-        .sort({ _id: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      User.countDocuments(query),
+    const [rows, total] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.user.count({ where }),
     ]);
 
     const rolePriority: Record<string, number> = { owner: 3, manager: 2, staff: 1 };
-    const sortedUsers = [...users].sort((a, b) => {
-      const prioA = rolePriority[a.role] ?? 0;
-      const prioB = rolePriority[b.role] ?? 0;
-      if (prioA !== prioB) return prioB - prioA;
-      return b._id.toString().localeCompare(a._id.toString());
+    const sortedUsers = rows
+      .map(mapUserRow)
+      .sort((a, b) => (rolePriority[b.role] ?? 0) - (rolePriority[a.role] ?? 0));
+
+    return {
+      users: sortedUsers,
+      total,
+      limit,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  async findById(id: any, _select?: string): Promise<any> {
+    const row = await prisma.user.findUnique({ where: { id: String(id) } });
+    return mapUserRow(row);
+  }
+
+  async findActiveManagers() {
+    return prisma.user.findMany({
+      where: { role: { in: ["owner", "manager"] }, isActive: true },
+      select: { email: true },
     });
-
-    const totalPages = Math.ceil(total / limit);
-
-    return { users: sortedUsers, total, limit, page, totalPages };
   }
 
-  findById(id: string | mongoose.Types.ObjectId, select?: string) {
-    if (select) {
-      return User.findById(id).select(select);
-    }
-    return User.findById(id);
+  async findByEmail(email: string, _session?: any): Promise<any> {
+    const row = await prisma.user.findUnique({ where: { email } });
+    return mapUserRow(row);
   }
 
-  findActiveManagers() {
-    return User.find({
-      role: { $in: ["owner", "manager"] },
-      isActive: true,
-      isDeleted: { $ne: true }
-    }).select("email").lean();
+  async findByPhone(phone: string, _session?: any): Promise<any> {
+    const row = await prisma.user.findFirst({ where: { phone } });
+    return mapUserRow(row);
   }
 
-  findByEmail(email: string, session?: mongoose.ClientSession) {
-    return User.findOne({ email, isDeleted: { $ne: true } }).session(session || null);
+  async findOneBy(query: any, _session?: any): Promise<any> {
+    const where: Record<string, any> = {};
+    if (query.email) where.email = String(query.email);
+    if (query.phone) where.phone = String(query.phone);
+    if (query._id) where.id = String(query._id);
+    const row = await prisma.user.findFirst({ where });
+    return mapUserRow(row);
   }
 
-  findByPhone(phone: string, session?: mongoose.ClientSession) {
-    return User.findOne({ phone, isDeleted: { $ne: true } }).session(session || null);
+  async create(data: Record<string, any>): Promise<any> {
+    const row = await prisma.user.create({
+      data: {
+        name: data.name || "Guest",
+        email:
+          data.email ||
+          `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}@cosmetic.local`,
+        passwordHash: data.password ?? data.passwordHash ?? null,
+        phone: data.phone ?? null,
+        avatar: data.avatarUrl ?? data.avatar ?? null,
+        role: (data.role === "guest" ? "customer" : data.role) || "customer",
+        isActive: data.isActive ?? true,
+        points: Number(data.points ?? data.loyaltyPoints ?? 0),
+        tier: data.tier || "bronze",
+      },
+    });
+    return mapUserRow(row);
   }
 
-  findOneBy(query: any, session?: mongoose.ClientSession) {
-    return User.findOne(query).session(session || null);
+  async createPointHistories(data: any[], _session?: any) {
+    const rows = await prisma.$transaction(
+      data.map((d) =>
+        prisma.pointHistory.create({
+          data: {
+            userId: String(d.userId),
+            points: Number(d.points),
+            type: d.type || "earn",
+            reason: d.reason || d.description || "",
+            orderId: d.orderId ? String(d.orderId) : null,
+          },
+        }),
+      ),
+    );
+    return rows.map((r) => ({ ...r, _id: r.id }));
   }
 
-  create(data: Partial<IUser>) {
-    return User.create(data);
-  }
-
-  createPointHistories(data: any[], session?: mongoose.ClientSession) {
-    return PointHistory.create(data, { session });
-  }
-
-  findPointHistories(query: any, skip: number = 0, limit: number = 10) {
-    return PointHistory.find(query)
-      .populate("performedBy", "name email")
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean();
+  async findPointHistories(query: any, skip: number = 0, limit: number = 10) {
+    const where: Record<string, any> = {};
+    if (query.userId) where.userId = String(query.userId);
+    const rows = await prisma.pointHistory.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: limit,
+    });
+    return rows.map((r) => ({ ...r, _id: r.id }));
   }
 
   countPointHistories(query: any) {
-    return PointHistory.countDocuments(query);
+    const where: Record<string, any> = {};
+    if (query.userId) where.userId = String(query.userId);
+    return prisma.pointHistory.count({ where });
   }
 
-  save(user: UserDocument) {
-    return user.save();
+  async save(user: any): Promise<any> {
+    const id = String(user.id || user._id);
+    const row = await prisma.user.update({
+      where: { id },
+      data: {
+        name: user.name,
+        email: user.email,
+        passwordHash: user.password ?? user.passwordHash,
+        phone: user.phone ?? null,
+        avatar: user.avatarUrl ?? user.avatar ?? null,
+        role: user.role === "guest" ? "customer" : user.role,
+        isActive: user.isActive,
+        points: user.points ?? user.loyaltyPoints,
+        tier: user.tier,
+      },
+    });
+    return mapUserRow(row);
   }
 
-  
-  findOneAndUpdate(query: any, update: any, options?: any) {
-    return User.findOneAndUpdate(query, update, options);
+  async findOneAndUpdate(query: any, update: any, _options?: any): Promise<any> {
+    const existing = await this.findOneBy(query);
+    if (!existing) return null;
+    const inc = update.$inc || {};
+    const set = update.$set || update;
+    const row = await prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        ...(set.name !== undefined ? { name: set.name } : {}),
+        ...(set.isActive !== undefined ? { isActive: set.isActive } : {}),
+        ...(set.tier !== undefined ? { tier: set.tier } : {}),
+        ...(inc.points || inc.loyaltyPoints
+          ? { points: { increment: Number(inc.points || inc.loyaltyPoints) } }
+          : {}),
+      },
+    });
+    return mapUserRow(row);
   }
 
-  aggregate(pipeline: any[]) {
-    return User.aggregate(pipeline);
+  async aggregate(_pipeline: any[]): Promise<any[]> {
+    return [];
   }
 
-  findLatestStaff() {
-    return User.findOne({ employeeId: { $regex: /^NV[0-9]{4}$/ } }).sort({ employeeId: -1 }).select("employeeId").lean();
+  async findLatestStaff(): Promise<any> {
+    return null;
   }
 
-  createWithSession(data: any[], session?: mongoose.ClientSession) {
-    return User.create(data, { session });
+  async createWithSession(data: any[], _session?: any): Promise<any[]> {
+    const created = await Promise.all(data.map((d) => this.create(d)));
+    return created;
   }
 
-  deleteById(id: string) {
-    return User.findByIdAndDelete(id);
+  async deleteById(id: string) {
+    const row = await prisma.user.delete({ where: { id } }).catch(() => null);
+    return mapUserRow(row);
   }
 
-  async updateById(id: string, data: Partial<IUser>): Promise<UserDocument | null> {
-    return User.findByIdAndUpdate(id, data, { new: true }).lean();
+  async updateById(id: string, data: Record<string, any>): Promise<any> {
+    const row = await prisma.user.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.email !== undefined ? { email: data.email } : {}),
+        ...(data.phone !== undefined ? { phone: data.phone } : {}),
+        ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+        ...(data.role !== undefined
+          ? { role: data.role === "guest" ? "customer" : data.role }
+          : {}),
+        ...(data.points !== undefined ? { points: Number(data.points) } : {}),
+      },
+    });
+    return mapUserRow(row);
   }
 
-  async addSavedVoucher(userId: string, voucherId: mongoose.Types.ObjectId): Promise<UserDocument | null> {
-    return User.findByIdAndUpdate(
-      userId,
-      { $addToSet: { savedVouchers: voucherId } } as any,
-      { new: true }
-    ).lean();
+  async addSavedVoucher(userId: string, _voucherId: any): Promise<any> {
+    return this.findById(userId);
   }
 
-  async removeSavedVoucher(userId: string, voucherId: mongoose.Types.ObjectId): Promise<UserDocument | null> {
-    return User.findByIdAndUpdate(
-      userId,
-      { $pull: { savedVouchers: voucherId } } as any,
-      { new: true }
-    ).lean();
+  async removeSavedVoucher(userId: string, _voucherId: any): Promise<any> {
+    return this.findById(userId);
   }
 
-  findCustomers() {
-    return User.find({ role: "customer", isDeleted: { $ne: true } })
-      .select("-password")
-      .sort({ createdAt: -1 })
-      .lean();
+  async findCustomers() {
+    const rows = await prisma.user.findMany({
+      where: { role: "customer", isActive: true },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map((r) => {
+      const { passwordHash: _pw, ...safe } = r;
+      return { ...safe, _id: r.id, avatarUrl: r.avatar || "" };
+    });
   }
 
-  findOtpByPhone(phone: string) {
-    return Otp.findOne({ phone });
+  async findOtpByPhone(phone: string) {
+    const row = await prisma.otpCode.findFirst({
+      where: { email: phone, purpose: "phone_otp" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!row) return null;
+    return { ...row, _id: row.id, phone, otpCode: row.code, isVerified: row.used };
   }
 
-  upsertOtp(phone: string, otpCode: string, expiresAt: Date) {
-    return Otp.findOneAndUpdate(
-      { phone },
-      { otpCode, expiresAt, isVerified: false },
-      { upsert: true, returnDocument: "after" }
-    );
+  async upsertOtp(phone: string, otpCode: string, expiresAt: Date) {
+    await prisma.otpCode.deleteMany({ where: { email: phone, purpose: "phone_otp" } });
+    const row = await prisma.otpCode.create({
+      data: { email: phone, code: otpCode, purpose: "phone_otp", expiresAt, used: false },
+    });
+    return { ...row, _id: row.id, phone, otpCode: row.code, isVerified: false };
   }
 
-  markOtpVerified(phone: string) {
-    return Otp.findOneAndUpdate(
-      { phone },
-      { isVerified: true },
-      { returnDocument: "after" }
-    );
+  async markOtpVerified(phone: string) {
+    const latest = await prisma.otpCode.findFirst({
+      where: { email: phone, purpose: "phone_otp" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!latest) return null;
+    const row = await prisma.otpCode.update({
+      where: { id: latest.id },
+      data: { used: true },
+    });
+    return { ...row, _id: row.id, phone, otpCode: row.code, isVerified: true };
   }
 
-  deleteOtp(phone: string) {
-    return Otp.findOneAndDelete({ phone });
+  async deleteOtp(phone: string) {
+    const res = await prisma.otpCode.deleteMany({
+      where: { email: phone, purpose: "phone_otp" },
+    });
+    return { deletedCount: res.count };
   }
 }

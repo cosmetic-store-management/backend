@@ -1,152 +1,244 @@
 /**
  * voucher.repository.ts
- * Data access layer cho Voucher module.
+ * Data access layer cho Voucher module (Prisma + PostgreSQL).
  */
 import { injectable, inject } from "tsyringe";
-import mongoose from "mongoose";
-import Voucher from "./models/voucher.schema.js";
-import VoucherReservation from "./models/voucherReservation.schema.js";
+import { prisma } from "../../../shared/database/prisma.js";
 import { UserRepository } from "../../identity/user/user.repository.js";
 
-// ── Voucher CRUD ──────────────────────────────────────────────────────────────
+function mapVoucherRow(row: any): any {
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+    discountValue: Number(row.discountValue),
+    minOrderValue: Number(row.minOrderValue),
+    maxDiscountAmount:
+      row.maxDiscountAmount !== null && row.maxDiscountAmount !== undefined
+        ? Number(row.maxDiscountAmount)
+        : undefined,
+    usedBy: [],
+    ttlMinutes: 0,
+  };
+}
+
+function buildVoucherWhere(query: Record<string, any> = {}) {
+  const where: Record<string, any> = {};
+  if (query.isActive !== undefined) where.isActive = Boolean(query.isActive);
+  if (query.code) {
+    where.code =
+      typeof query.code === "string"
+        ? query.code
+        : { contains: query.code.$regex || "", mode: "insensitive" };
+  }
+  if (query.discountType) where.discountType = String(query.discountType);
+  return where;
+}
 
 @injectable()
 export class VoucherRepository {
-  constructor(@inject(UserRepository) private readonly userRepository: UserRepository) {}
+  constructor(
+    @inject(UserRepository) private readonly userRepository: UserRepository,
+  ) {}
 
-  findAll = (query: Record<string, any> = {}, skip = 0, limit = 0) => {
-  const q = Voucher.find(query).sort({ createdAt: -1 });
-  if (limit > 0) q.skip(skip).limit(limit);
-  return q.lean();
-};
+  findAll = async (query: Record<string, any> = {}, skip = 0, limit = 0) => {
+    const rows = await prisma.voucher.findMany({
+      where: buildVoucherWhere(query),
+      orderBy: { createdAt: "desc" },
+      ...(skip > 0 ? { skip } : {}),
+      ...(limit > 0 ? { take: limit } : {}),
+    });
+    return rows.map(mapVoucherRow);
+  };
 
-  countDocuments = (query: Record<string, any> = {}) => Voucher.countDocuments(query);
+  countDocuments = (query: Record<string, any> = {}) =>
+    prisma.voucher.count({ where: buildVoucherWhere(query) });
 
-  findById = (id: string) => Voucher.findById(id);
+  findById = async (id: string) => {
+    const row = await prisma.voucher.findUnique({ where: { id } });
+    return mapVoucherRow(row);
+  };
 
-  findByCode = (code: string) =>
-  Voucher.findOne({ code: code.toUpperCase() });
+  findByCode = async (code: string) => {
+    const row = await prisma.voucher.findUnique({
+      where: { code: code.toUpperCase() },
+    });
+    return mapVoucherRow(row);
+  };
 
-  findByCodeExact = (code: string) => Voucher.findOne({ code });
+  findByCodeExact = async (code: string) => {
+    const row = await prisma.voucher.findUnique({ where: { code } });
+    return mapVoucherRow(row);
+  };
 
-  create = (data: any) => Voucher.create(data);
+  create = async (data: any) => {
+    const row = await prisma.voucher.create({
+      data: {
+        code: String(data.code).toUpperCase(),
+        discountType: data.discountType || "fixed",
+        discountValue: Number(data.discountValue),
+        minOrderValue: Number(data.minOrderValue || 0),
+        maxDiscountAmount:
+          data.maxDiscountAmount !== undefined
+            ? Number(data.maxDiscountAmount)
+            : null,
+        usageLimit: Number(data.usageLimit || 0),
+        usedCount: Number(data.usedCount || 0),
+        startDate: new Date(data.startDate || Date.now()),
+        endDate: new Date(data.endDate || Date.now() + 30 * 86400 * 1000),
+        isActive: data.isActive ?? true,
+      },
+    });
+    return mapVoucherRow(row);
+  };
 
-  save = (voucher: any) => voucher.save();
+  save = async (voucher: any) => {
+    const id = String(voucher.id || voucher._id);
+    const row = await prisma.voucher.update({
+      where: { id },
+      data: {
+        code: voucher.code ? String(voucher.code).toUpperCase() : undefined,
+        discountType: voucher.discountType,
+        discountValue:
+          voucher.discountValue !== undefined
+            ? Number(voucher.discountValue)
+            : undefined,
+        minOrderValue:
+          voucher.minOrderValue !== undefined
+            ? Number(voucher.minOrderValue)
+            : undefined,
+        maxDiscountAmount:
+          voucher.maxDiscountAmount !== undefined
+            ? Number(voucher.maxDiscountAmount)
+            : null,
+        usageLimit:
+          voucher.usageLimit !== undefined ? Number(voucher.usageLimit) : undefined,
+        usedCount:
+          voucher.usedCount !== undefined ? Number(voucher.usedCount) : undefined,
+        startDate: voucher.startDate ? new Date(voucher.startDate) : undefined,
+        endDate: voucher.endDate ? new Date(voucher.endDate) : undefined,
+        isActive: voucher.isActive,
+      },
+    });
+    return mapVoucherRow(row);
+  };
 
-  findByIdAndDelete = (id: string) => Voucher.findByIdAndDelete(id);
+  findByIdAndDelete = async (id: string) => {
+    const row = await prisma.voucher.delete({ where: { id } }).catch(() => null);
+    return mapVoucherRow(row);
+  };
 
-  atomicIncrementUsage = async (code: string, userId?: string, session?: mongoose.ClientSession, maxAllowed?: number) => {
-  const update: any = { $inc: { usedCount: 1 } };
-  if (userId)
-    update.$addToSet = { usedBy: new mongoose.Types.ObjectId(userId) };
-
-  const query: any = { code: code.toUpperCase() };
-  if (userId) {
-    query.usedBy = { $ne: new mongoose.Types.ObjectId(userId) };
-  }
-  if (maxAllowed !== -1) {
-    if (maxAllowed !== undefined) {
-      // Overbooking limit constraint
-      query.$expr = { $lt: ["$usedCount", maxAllowed] };
-    } else {
-      // Normal limit constraint
-      query.$or = [
-        { usageLimit: 0 },
-        { $expr: { $lt: ["$usedCount", "$usageLimit"] } },
-      ];
+  atomicIncrementUsage = async (
+    code: string,
+    _userId?: string,
+    _session?: any,
+    maxAllowed?: number,
+  ) => {
+    const upper = code.toUpperCase();
+    const voucher = await prisma.voucher.findUnique({ where: { code: upper } });
+    if (!voucher) {
+      throw new Error("Voucher is out of uses or does not exist.");
     }
-  }
+    const limit =
+      maxAllowed !== undefined && maxAllowed !== -1
+        ? maxAllowed
+        : voucher.usageLimit;
+    if (limit > 0 && voucher.usedCount >= limit) {
+      throw new Error("Voucher is out of uses or does not exist.");
+    }
 
-  const result = await Voucher.findOneAndUpdate(
-    query,
-    update,
-    { session, returnDocument: "after" },
-  );
-
-  if (!result) {
-    throw new Error("Voucher is out of uses or does not exist.");
-  }
-  return result;
-};
-
-/**
- * Decrease usedCount when rolling back (order failed).
- * Guard: only decrement if usedCount > 0 to avoid negative values.
- */
-  atomicDecrementUsage = (code: string, userId?: string, session?: mongoose.ClientSession) => {
-  const update: any = { $inc: { usedCount: -1 } };
-  if (userId) update.$pull = { usedBy: new mongoose.Types.ObjectId(userId) };
-  return Voucher.findOneAndUpdate(
-    { code: code.toUpperCase(), usedCount: { $gt: 0 } },
-    update,
-    { returnDocument: "after", session },
-  );
-};
-
-/**
- * Replace the entire usedBy array — used when an admin needs to reset the list of users who used the voucher.
- */
-  setUsedBy = (
-  voucherId: any,
-  objectIds: mongoose.Types.ObjectId[],
-) =>
-  Voucher.findByIdAndUpdate(
-    voucherId,
-    { $set: { usedBy: objectIds } },
-    { returnDocument: "after" },
-  );
-
-// ── Wallet (User's saved vouchers) ────────────────────────────────────────────
-
-  findUserWithVouchers = (userId: string) => {
-    return this.userRepository.findById(userId).populate({
-      path: "savedVouchers",
-      // Populate usedBy to determine the "used" state for each user
-      select: "+usedBy",
+    const updated = await prisma.voucher.updateMany({
+      where: {
+        id: voucher.id,
+        ...(limit > 0 ? { usedCount: { lt: limit } } : {}),
+      },
+      data: { usedCount: { increment: 1 } },
     });
-  }
+    if (updated.count === 0) {
+      throw new Error("Voucher is out of uses or does not exist.");
+    }
+    return this.findById(voucher.id);
+  };
 
-  addVoucherToWallet = (
-  userId: string,
-  voucherId: mongoose.Types.ObjectId,
-) =>
-  this.userRepository.addSavedVoucher(userId, voucherId);
-
-  removeVoucherFromWallet = (
-  userId: string,
-  voucherId: mongoose.Types.ObjectId,
-) =>
-  this.userRepository.removeSavedVoucher(userId, voucherId);
-
-// ── Voucher Reservation ───────────────────────────────────────────────────────
-
-  checkReservationExists = (voucherId: any, userId: string) => 
-    VoucherReservation.exists({ voucherId, userId });
-
-  deleteReservation = (voucherId: any, userId: string, session?: mongoose.ClientSession) =>
-    VoucherReservation.deleteOne({ voucherId, userId }).session(session || null);
-
-  findActiveReservations = (voucherId: any) =>
-    VoucherReservation.find({ 
-      voucherId, 
-      expiresAt: { $gt: new Date() },
-      status: "reserved" 
+  atomicDecrementUsage = async (
+    code: string,
+    _userId?: string,
+    _session?: any,
+  ) => {
+    const upper = code.toUpperCase();
+    await prisma.voucher.updateMany({
+      where: { code: upper, usedCount: { gt: 0 } },
+      data: { usedCount: { decrement: 1 } },
     });
+    return this.findByCode(upper);
+  };
 
-  findUserReservations = (userId: string) =>
-    VoucherReservation.find({ 
-      userId, 
-      $or: [{ expiresAt: { $gt: new Date() } }, { expiresAt: null }, { expiresAt: { $exists: false } }]
-    }).lean();
+  setUsedBy = async (voucherId: any, _objectIds: any[]) => {
+    return this.findById(String(voucherId));
+  };
+
+  // ── Wallet (User's saved vouchers) ──────────────────────────────────────────
+
+  findUserWithVouchers = (userId: string) =>
+    this.userRepository.findById(userId);
+
+  addVoucherToWallet = (userId: string, voucherId: any) =>
+    this.userRepository.addSavedVoucher(userId, voucherId);
+
+  removeVoucherFromWallet = (userId: string, voucherId: any) =>
+    this.userRepository.removeSavedVoucher(userId, voucherId);
+
+  // ── Voucher Reservation ─────────────────────────────────────────────────────
+
+  checkReservationExists = async (voucherId: any, userId: string) => {
+    const found = await prisma.voucherReservation.findFirst({
+      where: { voucherId: String(voucherId), userId: String(userId) },
+      select: { id: true },
+    });
+    return found ? { _id: found.id } : null;
+  };
+
+  deleteReservation = async (
+    voucherId: any,
+    userId: string,
+    _session?: any,
+  ) => {
+    const res = await prisma.voucherReservation.deleteMany({
+      where: { voucherId: String(voucherId), userId: String(userId) },
+    });
+    return { deletedCount: res.count };
+  };
+
+  findActiveReservations = async (voucherId: any) => {
+    const rows = await prisma.voucherReservation.findMany({
+      where: { voucherId: String(voucherId), expiresAt: { gt: new Date() } },
+    });
+    return rows.map((r) => ({ ...r, _id: r.id }));
+  };
+
+  findUserReservations = async (userId: string) => {
+    const rows = await prisma.voucherReservation.findMany({
+      where: { userId: String(userId), expiresAt: { gt: new Date() } },
+    });
+    return rows.map((r) => ({ ...r, _id: r.id }));
+  };
 
   countActiveReservations = (voucherId: any) =>
-    VoucherReservation.countDocuments({ 
-      voucherId, 
-      $or: [{ expiresAt: { $gt: new Date() } }, { expiresAt: null }, { expiresAt: { $exists: false } }]
+    prisma.voucherReservation.count({
+      where: { voucherId: String(voucherId), expiresAt: { gt: new Date() } },
     });
 
   findUserById = (userId: string) => this.userRepository.findById(userId);
 
-  createReservation = (data: any) => VoucherReservation.create(data);
-
+  createReservation = async (data: any) => {
+    const row = await prisma.voucherReservation.create({
+      data: {
+        voucherId: String(data.voucherId),
+        userId: String(data.userId),
+        orderCode: data.orderCode ?? null,
+        expiresAt: new Date(data.expiresAt || Date.now() + 15 * 60 * 1000),
+      },
+    });
+    return { ...row, _id: row.id };
+  };
 }

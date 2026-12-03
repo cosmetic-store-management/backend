@@ -36,9 +36,6 @@ import {
   sendOrderCompletedEmail
 } from "../../../shared/email/email.service.js";
 
-// Re-export helpers for backward compatibility
-export { POINTS_EARN_RATE, MAX_POINTS_PCT, ALLOWED_TRANSITIONS };
-
 interface AdminOrderQuery {
   orderStatus?: string;
   channel?: string;
@@ -920,7 +917,7 @@ export class OrderService {
   if (returnItems && returnItems.length > 0) {
     for (const retItem of returnItems) {
       const originalItem = order.items.find(
-        (i) => i.productId.toString() === retItem.productId && i.variantId.toString() === retItem.variantId
+        (i: any) => i.productId.toString() === retItem.productId && i.variantId.toString() === retItem.variantId
       );
       if (!originalItem) {
         throw badRequest(`Product variant ${retItem.variantId} was not part of the original order`);

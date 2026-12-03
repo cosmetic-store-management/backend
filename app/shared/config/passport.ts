@@ -41,7 +41,7 @@ const verifyCallback = async (
       });
     } else {
       // User found, check if this provider is linked
-      const isLinked = user.providers.some(p => p.provider === provider && p.providerId === profile.id);
+      const isLinked = (user.providers || []).some((p: any) => p.provider === provider && p.providerId === profile.id);
       if (!isLinked) {
         user.providers.push({ provider, providerId: profile.id });
         await userRepo.save(user);
