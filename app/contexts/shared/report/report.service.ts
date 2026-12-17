@@ -4,7 +4,6 @@ import puppeteer from "puppeteer";
 import { PassThrough } from "stream";
 import { injectable, inject } from "tsyringe";
 import { ReportRepository } from "./report.repository.js";
-import mongoose from "mongoose";
 
 /** Tỷ lệ lợi nhuận mặc định (35%) nếu chưa cấu hình trong Settings */
 const DEFAULT_PROFIT_MARGIN = 0.35;

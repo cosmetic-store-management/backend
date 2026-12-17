@@ -1,4 +1,4 @@
-import mongoose from "mongoose";
+import { prisma } from "../../../shared/database/prisma.js";
 import { z } from "zod";
 import { injectable, inject } from "tsyringe";
 
@@ -108,30 +108,17 @@ export class SettingController {
   });
 
   getPublicStats = catchAsync(async (_req, res) => {
-    try {
-      const [productsCount, customersCount, ratingResult] = await Promise.all([
-        mongoose.model("Product").countDocuments({ isActive: true }),
-        mongoose.model("User").countDocuments({ role: "customer" }),
-        mongoose.model("Review").aggregate([
-          { $group: { _id: null, avgRating: { $avg: "$rating" } } }
-        ])
-      ]);
+    const [productsCount, customersCount, ratingAgg] = await Promise.all([
+      prisma.product.count({ where: { isActive: true } }),
+      prisma.user.count({ where: { role: "customer" } }),
+      prisma.review.aggregate({ _avg: { rating: true } }),
+    ]);
 
-      const avgRating = ratingResult[0]?.avgRating || 4.9;
-
-      return response.success(res, {
-        products: productsCount,
-        customers: customersCount,
-        rating: avgRating
-      });
-    } catch (error) {
-      // Fallback in case models are not registered or something fails
-      return response.success(res, {
-        products: 10000,
-        customers: 50000,
-        rating: 4.9
-      });
-    }
+    return response.success(res, {
+      products: productsCount,
+      customers: customersCount,
+      rating: ratingAgg._avg.rating ?? 4.9,
+    });
   });
 
   getRoot = catchAsync(async (_req, res) => {

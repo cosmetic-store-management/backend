@@ -1,5 +1,5 @@
+import { isValidId } from "../../../shared/helpers/id.js";
 import { injectable, inject } from "tsyringe";
-import mongoose from "mongoose";
 import { UserRepository } from "../../identity/user/user.repository.js";
 import { ProductRepository } from "./product.repository.js";
 import { mapProduct } from "./dto/product.response.dto.js";
@@ -12,7 +12,7 @@ export class RecommendationService {
   ) {}
 
   getRecommendations = async (userId: string | null, limit = 10) => {
-    if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+    if (userId && isValidId(userId)) {
       const user = await this.userRepo.findById(userId);
       if (user) {
         // 1. Get categories from recentlyViewed

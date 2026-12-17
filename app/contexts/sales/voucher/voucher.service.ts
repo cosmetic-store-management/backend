@@ -10,7 +10,6 @@ import type {
 } from "./dto/voucher.request.dto.js";
 import { injectable, inject } from "tsyringe";
 import { VoucherRepository } from "./voucher.repository.js";
-import mongoose, { Types } from "mongoose";
 
 // ── Admin CRUD ────────────────────────────────────────────────────────────────
 
@@ -86,7 +85,7 @@ export class VoucherService {
   if (!voucher) throw notFound("Voucher does not exist");
 
   // Dùng atomic update qua repository thay vì gán trực tiếp vào document
-  const objectIds = usedUsers.map((id: any) => new Types.ObjectId(id));
+  const objectIds = usedUsers.map((id: any) => String(id));
   return await this.voucherRepo.setUsedBy(voucherId, objectIds);
 };
 
@@ -208,7 +207,7 @@ export class VoucherService {
  * Atomic increment usedCount — used when an order is created successfully.
  * Tránh race condition: $inc + $addToSet trong một findOneAndUpdate.
  */
-  incrementVoucherUsage = async (code: string, userId?: string, session?: mongoose.ClientSession) => {
+  incrementVoucherUsage = async (code: string, userId?: string, session?: any) => {
   let maxAllowed: number | undefined = undefined;
 
   if (userId) {
@@ -236,7 +235,7 @@ export class VoucherService {
  * Atomic decrement usedCount — dùng khi order bị cancel/thất bại (rollback).
  * Guard: chỉ decrement nếu usedCount > 0.
  */
-  decrementVoucherUsage = (code: string, userId?: string, session?: mongoose.ClientSession) =>
+  decrementVoucherUsage = (code: string, userId?: string, session?: any) =>
   this.voucherRepo.atomicDecrementUsage(code, userId, session);
 
 // ── Wallet ────────────────────────────────────────────────────────────────────

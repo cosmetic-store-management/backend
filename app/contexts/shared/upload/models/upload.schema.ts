@@ -1,6 +1,5 @@
-import mongoose, { Schema, Document } from "mongoose";
 
-export interface IUpload extends Document {
+export interface IUpload  {
   filename: string;
   mimeType: string;
   size: number;
@@ -9,31 +8,4 @@ export interface IUpload extends Document {
   updatedAt: Date;
 }
 
-const UploadSchema: Schema = new Schema(
-  {
-    filename: {
-      type: String,
-      required: true,
-      unique: true,
-      index: true,
-    },
-    mimeType: {
-      type: String,
-      required: true,
-    },
-    size: {
-      type: Number,
-      required: true,
-    },
-    data: {
-      type: Buffer,
-      required: true,
-    },
-  },
-  {
-    timestamps: true,
-  },
-);
-
-const Upload = mongoose.model<IUpload>("Upload", UploadSchema);
-export default Upload;
+export default {} as any;

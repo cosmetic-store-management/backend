@@ -26,6 +26,7 @@ model FlashSaleItem {
   soldCount   Int       @default(0)
 
   @@unique([flashSaleId, variantId])
+  @@index([variantId])
 }
 
 model Review {
@@ -42,4 +43,5 @@ model Review {
   updatedAt  DateTime @updatedAt
 
   @@index([productId, isApproved, createdAt])
+  @@index([userId, createdAt])
 }

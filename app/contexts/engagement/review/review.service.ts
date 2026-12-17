@@ -1,7 +1,7 @@
+import { isValidId } from "../../../shared/helpers/id.js";
 import { injectable, inject } from "tsyringe";
 import { ReviewRepository } from "./review.repository.js";
 import { OrderRepository } from "../../sales/order/order.repository.js";
-import mongoose from "mongoose";
 import {
   badRequest,
   forbidden,
@@ -30,13 +30,13 @@ export class ReviewService {
       try {
         const userId = payload.userId;
         // Find all unique productIds affected
-        const reviews = await this.reviewRepo.findAll({ userId: new mongoose.Types.ObjectId(userId) });
+        const reviews = await this.reviewRepo.findAll({ userId: String(userId) });
         const productIds = [...new Set(reviews.map((r: any) => r.productId.toString()))];
         // Delete all reviews of deleted user
-        await this.reviewRepo.deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+        await this.reviewRepo.deleteMany({ userId: String(userId) });
         // Recalculate rating for each affected product
         for (const productId of productIds) {
-          await this.updateProductStats(new mongoose.Types.ObjectId(productId), "remove");
+          await this.updateProductStats(String(productId), "remove");
         }
       } catch (err) {
         console.error("[ReviewService] Error handling user.deleted:", err);
@@ -45,7 +45,7 @@ export class ReviewService {
   }
 
   updateProductStats = async (
-  productId: mongoose.Types.ObjectId,
+  productId: string,
   action: "add" | "remove" | "update",
   newRating?: number,
   oldRating?: number
@@ -72,12 +72,12 @@ export class ReviewService {
 // ── Public ────────────────────────────────────────────────────────────────────
 
   createReview = async (userId: string, data: CreateReviewInput) => {
-  if (!mongoose.Types.ObjectId.isValid(data.productId)) {
+  if (!isValidId(data.productId)) {
     throw badRequest("Invalid product code");
   }
 
-  const pId = new mongoose.Types.ObjectId(data.productId);
-  const uId = new mongoose.Types.ObjectId(userId);
+  const pId = String(data.productId);
+  const uId = String(userId);
 
   // 1. Product existence is implicitly validated by the Verified Purchase check below.
   //    A user cannot have a completed order for a non-existent product.
@@ -127,13 +127,13 @@ export class ReviewService {
   hasImage?: boolean,
   currentUserId?: string,
 ) => {
-  if (!mongoose.Types.ObjectId.isValid(productId)) {
+  if (!isValidId(productId)) {
     throw badRequest("Invalid product code");
   }
 
   const parsedLimit = Math.max(Number(limit) || 10, 1);
 
-  const query: any = { productId: new mongoose.Types.ObjectId(productId) };
+  const query: any = { productId: String(productId) };
   if (filterRating) query.rating = filterRating;
   if (hasImage) query.images = { $exists: true, $not: { $size: 0 } };
 
@@ -154,12 +154,12 @@ export class ReviewService {
 };
 
   getProductReviewStats = async (productId: string) => {
-  if (!mongoose.Types.ObjectId.isValid(productId)) {
+  if (!isValidId(productId)) {
     return { averageRating: 0, totalReviews: 0, ratingCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
   }
 
   const stats = await this.reviewRepo.aggregateStats(
-    new mongoose.Types.ObjectId(productId),
+    String(productId),
   );
   if (stats.length > 0 && stats[0].overall.length > 0) {
     const overall = stats[0].overall[0];
@@ -219,7 +219,7 @@ export class ReviewService {
 };
 
   deleteReviewAdmin = async (reviewId: string) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
 
@@ -238,12 +238,12 @@ export class ReviewService {
     }
   }
 
-  await this.updateProductStats(result.productId as mongoose.Types.ObjectId, "remove", undefined, result.rating);
+  await this.updateProductStats(result.productId as string, "remove", undefined, result.rating);
   return result;
 };
 
   replyReviewAdmin = async (reviewId: string, replyText: string) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
   const text = replyText?.trim() || "";
@@ -264,13 +264,13 @@ export class ReviewService {
   comment?: string,
   images?: string[],
 ) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
 
   const review = await this.reviewRepo.findOne({
     _id: reviewId,
-    userId: new mongoose.Types.ObjectId(userId),
+    userId: String(userId),
   });
   if (!review) {
     throw forbidden(
@@ -284,18 +284,18 @@ export class ReviewService {
   if (images !== undefined) review.images = images;
   await this.reviewRepo.save(review);
 
-  await this.updateProductStats(review.productId as mongoose.Types.ObjectId, "update", rating, oldRating);
+  await this.updateProductStats(review.productId as string, "update", rating, oldRating);
   return review;
 };
 
   deleteReviewByUser = async (userId: string, reviewId: string) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
 
   const result = await this.reviewRepo.findOneAndDelete({
     _id: reviewId,
-    userId: new mongoose.Types.ObjectId(userId),
+    userId: String(userId),
   });
   if (!result) {
     throw forbidden(
@@ -315,7 +315,7 @@ export class ReviewService {
     }
   }
 
-  await this.updateProductStats(result.productId as mongoose.Types.ObjectId, "remove", undefined, result.rating);
+  await this.updateProductStats(result.productId as string, "remove", undefined, result.rating);
   return { message: "Review deleted successfully" };
 };
 
@@ -323,12 +323,12 @@ export class ReviewService {
   userId: string,
   productId: string,
 ) => {
-  if (!mongoose.Types.ObjectId.isValid(productId)) {
+  if (!isValidId(productId)) {
     throw badRequest("Invalid product code");
   }
 
-  const pId = new mongoose.Types.ObjectId(productId);
-  const uId = new mongoose.Types.ObjectId(userId);
+  const pId = String(productId);
+  const uId = String(userId);
 
   // 1. Check if user already reviewed
   const existingReview = await this.reviewRepo.findOne({
@@ -352,12 +352,12 @@ export class ReviewService {
 };
 
   likeReview = async (userId: string, reviewId: string) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
 
-  const uId = new mongoose.Types.ObjectId(userId);
-  const review = await this.reviewRepo.findOne({ _id: new mongoose.Types.ObjectId(reviewId) });
+  const uId = String(userId);
+  const review = await this.reviewRepo.findOne({ _id: String(reviewId) });
   if (!review) throw notFound("Review not found");
 
   if (!review.likes) review.likes = [];
@@ -382,12 +382,12 @@ export class ReviewService {
 };
 
   dislikeReview = async (userId: string, reviewId: string) => {
-  if (!mongoose.Types.ObjectId.isValid(reviewId)) {
+  if (!isValidId(reviewId)) {
     throw badRequest("Invalid review code");
   }
 
-  const uId = new mongoose.Types.ObjectId(userId);
-  const review = await this.reviewRepo.findOne({ _id: new mongoose.Types.ObjectId(reviewId) });
+  const uId = String(userId);
+  const review = await this.reviewRepo.findOne({ _id: String(reviewId) });
   if (!review) throw notFound("Review not found");
 
   if (!review.likes) review.likes = [];

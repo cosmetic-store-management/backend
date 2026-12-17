@@ -1,6 +1,6 @@
+import { isValidId } from "../../../shared/helpers/id.js";
 import { injectable, inject } from "tsyringe";
 import { ProductRepository } from "./product.repository.js";
-import mongoose from "mongoose";
 import NodeCache from "node-cache";
 
 const metadataCache = new NodeCache({ stdTTL: 3600, checkperiod: 600, useClones: false });
@@ -69,7 +69,7 @@ export class ProductService {
     @inject(UserService) private readonly userService: UserService,
     @inject(InventoryRepository) private readonly inventoryRepo: InventoryRepository
   ) {
-    eventBus.on("product.soldCount.decremented", async (payload: { productId: string; quantity: number; session?: mongoose.ClientSession }) => {
+    eventBus.on("product.soldCount.decremented", async (payload: { productId: string; quantity: number; session?: any }) => {
       try {
         await this.productRepo.updateById(
           payload.productId,
@@ -80,7 +80,7 @@ export class ProductService {
       }
     });
 
-    eventBus.on("product.soldCount.incremented", async (payload: { productId: string; quantity: number; session?: mongoose.ClientSession }) => {
+    eventBus.on("product.soldCount.incremented", async (payload: { productId: string; quantity: number; session?: any }) => {
       try {
         await this.productRepo.updateById(
           payload.productId,
@@ -91,7 +91,7 @@ export class ProductService {
       }
     });
 
-    eventBus.on("product.rating.updated", async (payload: { productId: string; averageRating: number; numReviews: number; session?: mongoose.ClientSession }) => {
+    eventBus.on("product.rating.updated", async (payload: { productId: string; averageRating: number; numReviews: number; session?: any }) => {
       try {
         await this.productRepo.updateById(
           payload.productId,
@@ -213,7 +213,7 @@ export class ProductService {
       .filter(Boolean);
     if (brandIds.length > 0) {
       query.brandId = {
-        $in: brandIds.map((id) => new mongoose.Types.ObjectId(id)),
+        $in: brandIds.map((id) => String(id)),
       };
     }
   } else if (brands) {
@@ -315,7 +315,7 @@ export class ProductService {
   getPublicProductDetail = async (slugOrId: string) => {
   // Hỗ trợ cả slug lẫn MongoDB ObjectId (backward compat với cart items cũ)
   let product = null;
-  if (mongoose.Types.ObjectId.isValid(slugOrId)) {
+  if (isValidId(slugOrId)) {
     product = await this.productRepo.findById(slugOrId);
   }
   if (!product) {
@@ -332,7 +332,7 @@ export class ProductService {
   productId: string,
   limit: number = 10,
 ) => {
-  if (!mongoose.Types.ObjectId.isValid(productId))
+  if (!isValidId(productId))
     throw badRequest("Invalid product ID");
 
   const cacheKey = `recommendation:${productId}:${limit}`;
@@ -340,7 +340,7 @@ export class ProductService {
   const hit = metadataCache.get<any>(cacheKey);
   if (hit) return hit;
 
-  const pId = new mongoose.Types.ObjectId(productId);
+  const pId = String(productId);
 
   const product = await this.productRepo.findById(productId);
   if (!product) throw notFound("Product not found");
@@ -435,7 +435,7 @@ export class ProductService {
   }
 
   if (brandId) {
-    query.brandId = new mongoose.Types.ObjectId(brandId);
+    query.brandId = String(brandId);
   }
 
   if (category) {
@@ -753,7 +753,7 @@ export class ProductService {
   for (const [slug, rows] of productGroups.entries()) {
     const firstRow = rows[0];
 
-    let brandId: mongoose.Types.ObjectId | undefined;
+    let brandId: string | undefined;
     const brandName = firstRow["Brand"];
     if (brandName) {
       let brand: any = await this.brandRepo.findOneBy({ name: new RegExp(`^${brandName}$`, 'i') });
@@ -763,7 +763,7 @@ export class ProductService {
       brandId = brand._id;
     }
 
-    let categoryId: mongoose.Types.ObjectId | undefined;
+    let categoryId: string | undefined;
     const categoryName = firstRow["Category"];
     if (categoryName) {
       let cat: any = await this.productRepo.findOneCategoryBy({ name: new RegExp(`^${categoryName}$`, 'i') });
@@ -867,7 +867,7 @@ export class ProductService {
   return { totalProcessed };
 };
 
-  async syncProductPrices(productId: mongoose.Types.ObjectId | string) {
+  async syncProductPrices(productId: string | string) {
     const variantIds = await this.productRepo.findVariantIdsByProductId(productId.toString());
     const variants = await Promise.all(variantIds.map(id => this.productRepo.findVariantById(id)));
     const activeVariants = variants.filter((v: any) => v && v.isActive);

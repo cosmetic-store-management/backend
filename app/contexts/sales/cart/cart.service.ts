@@ -3,7 +3,6 @@ import { CartRepository } from "./cart.repository.js";
 import { ProductRepository } from "../../catalog/product/product.repository.js";
 import { notFound, badRequest } from "../../../shared/errors/httpErrors.js";
 import type { AddItemInput, SyncCartInput, UpdateItemInput } from "./dto/cart.request.dto.js";
-import { Types } from "mongoose";
 
 @injectable()
 export class CartService {
@@ -38,7 +37,7 @@ export class CartService {
         existingItem.quantity = Math.min(existingItem.quantity + localItem.quantity, variant.stock);
       } else {
         cart.items.push({ 
-          variantId: new Types.ObjectId(localItem.variantId), 
+          variantId: String(localItem.variantId), 
           quantity: Math.min(localItem.quantity, variant.stock) 
         });
       }
@@ -71,7 +70,7 @@ export class CartService {
       }
       existingItem.quantity += data.quantity;
     } else {
-      cart.items.push({ variantId: new Types.ObjectId(data.variantId), quantity: data.quantity });
+      cart.items.push({ variantId: String(data.variantId), quantity: data.quantity });
     }
 
     await this.cartRepo.save(cart);

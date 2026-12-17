@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 
 const FLASH_SALE_INCLUDE = {
   items: {
@@ -165,9 +166,10 @@ export class FlashSaleRepository {
     flashSaleId: string,
     variantId: string,
     quantity: number,
-    _session?: any,
+    session?: Prisma.TransactionClient,
   ) {
-    const item = await prisma.flashSaleItem.findUnique({
+    const db = session ?? prisma;
+    const item = await db.flashSaleItem.findUnique({
       where: { flashSaleId_variantId: { flashSaleId, variantId: String(variantId) } },
     });
     if (!item) throw new Error("Product is not in a Flash Sale");
@@ -179,7 +181,7 @@ export class FlashSaleRepository {
       );
     }
 
-    const updated = await prisma.flashSaleItem.updateMany({
+    const updated = await db.flashSaleItem.updateMany({
       where: {
         id: item.id,
         soldCount: { lte: item.stockLimit - quantity },
@@ -196,9 +198,10 @@ export class FlashSaleRepository {
     flashSaleId: string,
     variantId: string,
     quantity: number,
-    _session?: any,
+    session?: Prisma.TransactionClient,
   ) {
-    return prisma.flashSaleItem.updateMany({
+    const db = session ?? prisma;
+    return db.flashSaleItem.updateMany({
       where: { flashSaleId, variantId: String(variantId), soldCount: { gte: quantity } },
       data: { soldCount: { decrement: quantity } },
     });

@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import type { Request, Response, NextFunction } from "express";
-import User, { type UserDocument } from "../contexts/identity/user/models/user.schema.js";
+import type { UserDocument } from "../contexts/identity/user/models/user.schema.js";
+import { prisma } from "../shared/database/prisma.js";
 import { unauthorized, forbidden } from "../shared/errors/httpErrors.js";
 
 // Extend Express Request to include `user`
@@ -11,6 +12,32 @@ declare global {
       user?: User;
     }
   }
+}
+
+async function findAuthUserById(id: string): Promise<Express.User | null> {
+  if (!id) return null;
+  const row = await prisma.user.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      phone: true,
+      avatar: true,
+      role: true,
+      isActive: true,
+      points: true,
+      tier: true,
+      branchId: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+  if (!row) return null;
+  return {
+    ...row,
+    _id: row.id,
+  } as unknown as Express.User;
 }
 
 /**
@@ -32,7 +59,7 @@ export const authenticate = async (
       process.env.JWT_SECRET!,
     ) as jwt.JwtPayload;
 
-    const user = await User.findById(decoded.id).select("-password");
+    const user = await findAuthUserById(String(decoded.id ?? ""));
     if (!user) throw unauthorized("User does not exist");
     if (!user.isActive) throw forbidden("Your account has been locked");
 
@@ -65,13 +92,13 @@ export const optionalAuthenticate = async (
         process.env.JWT_SECRET!,
       ) as jwt.JwtPayload;
 
-      const user = await User.findById(decoded.id).select("-password");
+      const user = await findAuthUserById(String(decoded.id ?? ""));
       if (user && user.isActive) {
         req.user = user;
       }
     }
     next();
-  } catch (error) {
+  } catch {
     // If the token is invalid or expired, treat the request as unauthenticated.
     next();
   }
@@ -108,32 +135,6 @@ export const requirePermission =
     }
     next();
   };
-
-/**
- * optionalAuth — Attach req.user when a valid token exists; otherwise skip.
- */
-export const optionalAuth = async (
-  req: Request,
-  _res: Response,
-  next: NextFunction,
-): Promise<void> => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith("Bearer ")) return next();
-    const token = authHeader.split(" ")[1];
-    const decoded = jwt.verify(
-      token,
-      process.env.JWT_SECRET!,
-    ) as jwt.JwtPayload;
-    const user = await User.findById(decoded.id).select("-password");
-    if (user && user.isActive) {
-      req.user = user;
-    }
-  } catch {
-    // Invalid token -> ignore and continue.
-  }
-  next();
-};
 
 // ── Role helpers ──────────────────────────────────────────────────────────────
 // Use directly in routes instead of calling authorize() with manual strings.

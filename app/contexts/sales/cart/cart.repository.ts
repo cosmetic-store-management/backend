@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 
 function mapCartRow(row: any): any {
   if (!row) return null;
@@ -72,13 +73,14 @@ export class CartRepository {
     return this.findByUserId(String(cart.userId));
   }
 
-  async clearCart(userId: string): Promise<void> {
-    const cart = await prisma.cart.findUnique({
+  async clearCart(userId: string, session?: Prisma.TransactionClient): Promise<void> {
+    const db = session ?? prisma;
+    const cart = await db.cart.findUnique({
       where: { userId },
       select: { id: true },
     });
     if (cart) {
-      await prisma.cartItem.deleteMany({ where: { cartId: cart.id } });
+      await db.cartItem.deleteMany({ where: { cartId: cart.id } });
     }
   }
 }

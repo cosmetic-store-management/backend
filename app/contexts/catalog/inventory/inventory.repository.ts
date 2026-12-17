@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 import { logger } from "../../../shared/logger/index.js";
 
 function mapSupplier(s: any): any {
@@ -71,6 +72,21 @@ export class InventoryRepository {
     return mapSupplier(row);
   }
 
+  async updateSupplier(id: string, data: Record<string, unknown>) {
+    const row = await prisma.supplier.update({
+      where: { id },
+      data: {
+        ...(data.name !== undefined ? { name: String(data.name) } : {}),
+        ...(data.phone !== undefined ? { phone: String(data.phone) } : {}),
+        ...(data.email !== undefined ? { email: String(data.email) } : {}),
+        ...(data.address !== undefined ? { address: String(data.address) } : {}),
+        ...(data.contactName !== undefined ? { contactName: String(data.contactName) } : {}),
+        ...(data.isActive !== undefined ? { isActive: Boolean(data.isActive) } : {}),
+      },
+    });
+    return mapSupplier(row);
+  }
+
   async findVariantsByQuery(
     query: Record<string, any>,
     page: number,
@@ -126,6 +142,37 @@ export class InventoryRepository {
       },
     });
     return mapVariant(row);
+  }
+
+  async createStockReservations(
+    orderId: string,
+    items: { variantId: string; quantity: number }[],
+    expiresAt: Date,
+    status: "reserved" | "confirmed" = "reserved",
+    tx?: Prisma.TransactionClient,
+  ) {
+    if (items.length === 0) return;
+    const db = tx ?? prisma;
+    await db.stockReservation.createMany({
+      data: items.map((item) => ({
+        orderId,
+        variantId: String(item.variantId),
+        quantity: Number(item.quantity),
+        expiresAt,
+        status,
+      })),
+    });
+  }
+
+  async updateStockReservationsForOrder(
+    orderId: string,
+    from: "reserved" | "confirmed",
+    to: "confirmed" | "released" | "expired",
+  ) {
+    return prisma.stockReservation.updateMany({
+      where: { orderId, status: from },
+      data: { status: to },
+    });
   }
 
   async findProductById(id: string): Promise<any> {
@@ -312,7 +359,11 @@ export class InventoryRepository {
 
   async findActiveBatchesByVariant(variantId: any, _session?: any) {
     const rows = await prisma.batch.findMany({
-      where: { variantId: String(variantId), remainingQty: { gt: 0 } },
+      where: {
+        variantId: String(variantId),
+        remainingQty: { gt: 0 },
+        OR: [{ expiryDate: null }, { expiryDate: { gt: new Date() } }],
+      },
       orderBy: [{ expiryDate: "asc" }, { createdAt: "asc" }],
     });
     return rows.map(mapBatch);
@@ -320,7 +371,11 @@ export class InventoryRepository {
 
   async findActiveBatchesByVariants(variantIds: any[]) {
     const rows = await prisma.batch.findMany({
-      where: { variantId: { in: variantIds.map(String) }, remainingQty: { gt: 0 } },
+      where: {
+        variantId: { in: variantIds.map(String) },
+        remainingQty: { gt: 0 },
+        OR: [{ expiryDate: null }, { expiryDate: { gt: new Date() } }],
+      },
     });
     return rows.map(mapBatch);
   }
@@ -401,25 +456,116 @@ export class InventoryRepository {
     deductQty: number,
     _session?: any,
   ): Promise<number> {
+    const result = await this.deductBatchesFIFOWithAllocations(variantId, deductQty, _session);
+    return result.totalCost;
+  }
+
+  async deductBatchesFIFOWithAllocations(
+    variantId: any,
+    deductQty: number,
+    _session?: any,
+  ): Promise<{ totalCost: number; allocations: { batchId: string; quantity: number; importPrice: number }[] }> {
     const batches = await this.findActiveBatchesByVariant(variantId);
     let remainingToDeduct = deductQty;
     let totalCost = 0;
+    const allocations: { batchId: string; quantity: number; importPrice: number }[] = [];
+
+    const updates: ReturnType<typeof prisma.batch.update>[] = [];
 
     for (const batch of batches) {
       if (remainingToDeduct <= 0) break;
       const deducted = Math.min(batch.remainingQty, remainingToDeduct);
       if (deducted <= 0) continue;
 
-      await prisma.batch.update({
-        where: { id: batch.id },
-        data: { remainingQty: { decrement: deducted } },
-      });
+      updates.push(
+        prisma.batch.update({
+          where: { id: batch.id },
+          data: { remainingQty: { decrement: deducted } },
+        }),
+      );
 
       totalCost += deducted * (batch.importPrice || 0);
+      allocations.push({
+        batchId: String(batch.id),
+        quantity: deducted,
+        importPrice: Number(batch.importPrice || 0),
+      });
       remainingToDeduct -= deducted;
     }
 
-    return totalCost;
+    if (remainingToDeduct > 0) {
+      throw new Error(
+        `Insufficient non-expired batch stock for variant ${String(variantId)}`,
+      );
+    }
+
+    if (updates.length > 0) {
+      await prisma.$transaction(updates);
+    }
+
+    return { totalCost, allocations };
+  }
+
+  async deductVariantStockAndBatches(
+    variantId: string,
+    quantity: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ totalCost: number; allocations: { batchId: string; quantity: number; importPrice: number }[] }> {
+    const execute = async (db: Prisma.TransactionClient | typeof prisma) => {
+      const updatedVariant = await db.variant.updateMany({
+        where: { id: variantId, stock: { gte: quantity } },
+        data: { stock: { decrement: quantity } },
+      });
+      if (updatedVariant.count === 0) {
+        throw new Error("Insufficient stock or variant does not exist");
+      }
+
+      const batches = await db.batch.findMany({
+        where: {
+          variantId,
+          remainingQty: { gt: 0 },
+          OR: [{ expiryDate: null }, { expiryDate: { gt: new Date() } }],
+        },
+        orderBy: [{ expiryDate: "asc" }, { createdAt: "asc" }],
+      });
+
+      let remainingToDeduct = quantity;
+      let totalCost = 0;
+      const allocations: { batchId: string; quantity: number; importPrice: number }[] = [];
+      for (const batch of batches) {
+        if (remainingToDeduct <= 0) break;
+        const deducted = Math.min(batch.remainingQty, remainingToDeduct);
+        allocations.push({
+          batchId: batch.id,
+          quantity: deducted,
+          importPrice: Number(batch.importPrice),
+        });
+        totalCost += deducted * Number(batch.importPrice);
+        remainingToDeduct -= deducted;
+        await db.batch.update({
+          where: { id: batch.id },
+          data: { remainingQty: { decrement: deducted } },
+        });
+      }
+
+      if (remainingToDeduct > 0) {
+        throw new Error(`Insufficient non-expired batch stock for variant ${variantId}`);
+      }
+      return { totalCost, allocations };
+    };
+    return tx ? execute(tx) : prisma.$transaction((transaction) => execute(transaction));
+  }
+
+  async restoreVariantStockAndBatches(
+    variantId: string,
+    allocations: { batchId: string; quantity: number }[],
+  ): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await tx.variant.update({ where: { id: variantId }, data: { stock: { increment: allocations.reduce((sum, item) => sum + item.quantity, 0) } } });
+      for (const allocation of allocations) {
+        await tx.batch.update({ where: { id: allocation.batchId }, data: { remainingQty: { increment: allocation.quantity } } });
+      }
+    });
   }
 
   async findLowStockVariants(limit = 10) {

@@ -1,3 +1,4 @@
+import { createNoopSession } from "../../../shared/database/prisma.js";
 import { generateUniqueCode, SYSTEM_ACTOR_ID } from "../../../shared/helpers/crypto-code.js";
 import { BatchExpiryClassifier } from "./domain/expiry-classifier.js";
 import { sendLowStockAlertEmail } from "../../../shared/email/email.service.js";
@@ -14,7 +15,6 @@ import {
   type StocktakeResponse,
   type PaginationMeta,
 } from "./dto/inventory.response.dto.js";
-import mongoose from "mongoose";
 
 /** Số ký tự cần lấy trong chuỗi ISO để được dạng "yyyy-MM-dd HH:mm" */
 const ISO_DATETIME_LENGTH = 16;
@@ -92,9 +92,27 @@ export class InventoryService {
     });
   }
 
-  deductBatchesFIFO = (variantId: string, quantity: number, session?: mongoose.ClientSession) => {
+  deductBatchesFIFO = (variantId: string, quantity: number, session?: any) => {
     return this.inventoryRepo.deductBatchesFIFO(variantId, quantity, session);
   };
+
+  deductBatchesFIFOWithAllocations = (variantId: string, quantity: number, session?: any) => {
+    return this.inventoryRepo.deductBatchesFIFOWithAllocations(variantId, quantity, session);
+  };
+
+  restoreVariantStockAndBatches = (variantId: string, allocations: { batchId: string; quantity: number }[]) =>
+    this.inventoryRepo.restoreVariantStockAndBatches(variantId, allocations);
+
+  deductVariantStockAndBatches = (variantId: string, quantity: number, tx?: any) =>
+    this.inventoryRepo.deductVariantStockAndBatches(variantId, quantity, tx);
+
+  createStockReservations = (
+    orderId: string,
+    items: { variantId: string; quantity: number }[],
+    expiresAt: Date,
+    status: "reserved" | "confirmed" = "reserved",
+    tx?: any,
+  ) => this.inventoryRepo.createStockReservations(orderId, items, expiresAt, status, tx);
 
   getSuppliers = () => this.inventoryRepo.findAllSuppliers();
 
@@ -119,12 +137,7 @@ export class InventoryService {
   }
   if (data.email !== undefined) supplier.email = data.email.trim();
   if (data.address !== undefined) supplier.address = data.address.trim();
-  if (data.taxCode !== undefined) supplier.taxCode = data.taxCode.trim();
-  if (data.contactPerson !== undefined) supplier.contactPerson = data.contactPerson.trim();
-  if (data.contactPhone !== undefined) supplier.contactPhone = data.contactPhone.trim();
-  if (data.contactEmail !== undefined) supplier.contactEmail = data.contactEmail.trim();
-  if (data.contactPosition !== undefined) supplier.contactPosition = data.contactPosition.trim();
-  if (data.notes !== undefined) supplier.notes = data.notes.trim();
+  if (data.contactPerson !== undefined) supplier.contactName = data.contactPerson.trim();
 
   if (data.isActive !== undefined) {
     const nextStatus = !!data.isActive;
@@ -137,15 +150,22 @@ export class InventoryService {
     supplier.isActive = nextStatus;
   }
 
-  await supplier.save();
-
-  await this.brandRepo.updateSupplierInfo(id, {
-    supplierName: supplier.name,
-    contactPhone: supplier.contactPhone || supplier.phone,
-    contactEmail: supplier.contactEmail || supplier.email,
+  const updatedSupplier = await this.inventoryRepo.updateSupplier(id, {
+    name: supplier.name,
+    phone: supplier.phone,
+    email: supplier.email,
+    address: supplier.address,
+    contactName: supplier.contactName,
+    isActive: supplier.isActive,
   });
 
-  return supplier;
+  await this.brandRepo.updateSupplierInfo(id, {
+    supplierName: updatedSupplier.name,
+    contactPhone: updatedSupplier.phone,
+    contactEmail: updatedSupplier.email,
+  });
+
+  return updatedSupplier;
 };
 
   deleteSupplier = async (id: string) => {
@@ -364,7 +384,7 @@ export class InventoryService {
 };
 
   updateBatch = async (batchId: string, data: any) => {
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   let updatedBatch: any = null;
 
   try {
@@ -456,9 +476,7 @@ export class InventoryService {
   }
 
   let totalAmount = 0;
-  const receiptItems = [];
-  const { ObjectId } = mongoose.Types;
-
+  const receiptItems = [];
   for (const item of items) {
     const { variantId, quantity, importPrice, batchCode, manufactureDate, expiryDate } = item;
     if (
@@ -483,7 +501,7 @@ export class InventoryService {
     totalAmount += importPrice * quantity;
     receiptItems.push({
       productId: variant.productId,
-      variantId: new ObjectId(variantId),
+      variantId: String(variantId),
       productName: product.name,
       variantName: variant.name,
       quantity,
@@ -497,7 +515,7 @@ export class InventoryService {
   const receiptCode = `GR${Math.floor(TX_CODE_MIN + Math.random() * TX_CODE_RANGE)}`;
   let receipt: any = null;
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
 
   try {
     session.startTransaction();
@@ -584,7 +602,7 @@ export class InventoryService {
 
   let updatedVariant: any = null;
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
 
   try {
     session.startTransaction();
@@ -717,10 +735,7 @@ export class InventoryService {
   const { items, notes } = data;
   if (!items || !Array.isArray(items) || items.length === 0) {
     throw badRequest("Stocktake must have at least one product");
-  }
-
-  const { ObjectId } = mongoose.Types;
-  const stocktakeItems = [];
+  }  const stocktakeItems = [];
   let totalVarianceQty = 0;
   let totalAdjustmentValue = 0;
 
@@ -748,7 +763,7 @@ export class InventoryService {
 
     stocktakeItems.push({
       productId: variant.productId,
-      variantId: new ObjectId(variantId),
+      variantId: String(variantId),
       productName: product.name,
       variantName: variant.name,
       systemQty,
@@ -761,7 +776,7 @@ export class InventoryService {
   const stocktakeCode = `STK${Math.floor(TX_CODE_MIN + Math.random() * TX_CODE_RANGE)}`;
   let stocktake: any = null;
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   try {
     session.startTransaction();
 
@@ -846,10 +861,9 @@ export class InventoryService {
   const variant = await this.inventoryRepo.findVariantById(variantId);
   if (!variant) throw new Error("Product not found");
 
-  variant.minStock = minStock;
-  await variant.save();
-
-  return variant;
+  return this.inventoryRepo.updateVariant(variantId, {
+    $set: { minStock: Number(minStock) },
+  });
 };
 
 
@@ -910,10 +924,12 @@ export class InventoryService {
     }
 
     const variant = await this.inventoryRepo.findVariantById(variantId);
-    if (variant) {
-      variant.stock = (variant.stock || 0) + quantity;
-      await variant.save();
+    if (!variant) {
+      throw notFound("Không tìm thấy biến thể để hoàn tồn");
     }
+    await this.inventoryRepo.updateVariant(variantId, {
+      $inc: { stock: quantity },
+    });
 
     await this.inventoryRepo.createTransactions([
       {

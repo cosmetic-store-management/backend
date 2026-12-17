@@ -1,4 +1,3 @@
-import mongoose, { Document, Schema } from "mongoose";
 
 export type UserRole = "owner" | "manager" | "staff" | "customer";
 
@@ -19,7 +18,7 @@ export const PERMISSIONS = [
 export type Permission = (typeof PERMISSIONS)[number];
 
 export interface IAddress {
-  _id?: mongoose.Types.ObjectId;
+  _id?: string;
   province: string;
   district: string;
   ward: string;
@@ -71,106 +70,15 @@ export interface IUser {
     allowance: number;
     commissionRate: number;
   };
-  favorites?: mongoose.Types.ObjectId[];
-  recentlyViewed?: mongoose.Types.ObjectId[];
-  savedVouchers?: mongoose.Types.ObjectId[];
+  favorites?: string[];
+  recentlyViewed?: string[];
+  savedVouchers?: string[];
   avatar?: string;
   isDeleted: boolean;
   deletedAt?: Date;
-  deletedBy?: mongoose.Types.ObjectId;
+  deletedBy?: string;
 }
 
-export type UserDocument = Document & IUser;
+export type UserDocument = { _id: any; id?: string } & IUser;
 
-const addressSchema = new Schema<IAddress>({
-  province: { type: String, required: true, trim: true },
-  district: { type: String, required: true, trim: true },
-  ward: { type: String, required: true, trim: true },
-  street: { type: String, required: true, trim: true },
-  isDefault: { type: Boolean, default: false },
-});
-
-const userSchema = new Schema<UserDocument>(
-  {
-    name: { type: String, required: true, trim: true },
-    email: {
-      type: String,
-      unique: true,
-      sparse: true,
-      trim: true,
-      lowercase: true,
-    },
-    phone: { type: String, unique: true, sparse: true, trim: true },
-    password: { type: String, minlength: 6 },
-    providers: {
-      type: [
-        {
-          provider: { type: String, enum: ["google", "facebook"], required: true },
-          providerId: { type: String, required: true },
-        },
-      ],
-      default: [],
-    },
-    addresses: { type: [addressSchema], default: [] },
-    role: {
-      type: String,
-      enum: ["owner", "manager", "staff", "customer"],
-      default: "customer",
-    },
-    permissions: { type: [String], enum: PERMISSIONS, default: [] },
-    isActive: { type: Boolean, default: true },
-    points: { type: Number, default: 0, min: 0 },
-    internalNotes: { type: String, default: "" },
-    resetToken: { type: String, select: false },
-    resetTokenExpiry: { type: Date, select: false },
-    refreshTokens: { type: [String], select: false, default: [] }, // stored for revocation check
-    dob: { type: Date },
-    gender: { type: String, enum: ["male", "female", "other"] },
-    citizenId: { type: String, unique: true, sparse: true, trim: true },
-    startDate: { type: Date },
-    bankInfo: {
-      bankName: { type: String, trim: true },
-      accountNumber: { type: String, trim: true },
-      accountName: { type: String, trim: true },
-    },
-    emergencyContact: {
-      name: { type: String, trim: true },
-      phone: { type: String, trim: true },
-      relationship: { type: String, trim: true },
-    },
-    homeAddress: { type: String, trim: true },
-    employeeId: { type: String, unique: true, sparse: true, trim: true },
-    status: {
-      type: String,
-      enum: ["working", "probation", "suspended", "resigned"],
-      default: "working",
-    },
-    contractType: {
-      type: String,
-      enum: ["fulltime", "parttime", "probationary", "internship"],
-      default: "fulltime",
-    },
-    workingShift: {
-      type: String,
-      enum: ["morning", "afternoon", "night", "full"],
-      default: "full",
-    },
-    salaryInfo: {
-      baseSalary: { type: Number, default: 0 },
-      allowance: { type: Number, default: 0 },
-      commissionRate: { type: Number, default: 0 },
-    },
-    favorites: [{ type: Schema.Types.ObjectId, ref: "Product" }],
-    recentlyViewed: [{ type: Schema.Types.ObjectId, ref: "Product" }],
-    savedVouchers: [{ type: Schema.Types.ObjectId, ref: "Voucher" }],
-    avatar: { type: String },
-    isDeleted: { type: Boolean, default: false, index: true },
-    deletedAt: { type: Date, default: null },
-    deletedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
-  },
-  { timestamps: true, collection: "users" },
-);
-
-const User = mongoose.model<UserDocument>("User", userSchema);
-
-export default User;
+export default {} as any;

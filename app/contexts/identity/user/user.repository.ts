@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 
 function mapUserRow(row: any): any {
   if (!row) return null;
@@ -122,10 +123,11 @@ export class UserRepository {
     return mapUserRow(row);
   }
 
-  async createPointHistories(data: any[], _session?: any) {
-    const rows = await prisma.$transaction(
+  async createPointHistories(data: any[], session?: Prisma.TransactionClient) {
+    const db = session ?? prisma;
+    const rows = await Promise.all(
       data.map((d) =>
-        prisma.pointHistory.create({
+        db.pointHistory.create({
           data: {
             userId: String(d.userId),
             points: Number(d.points),
@@ -176,12 +178,18 @@ export class UserRepository {
     return mapUserRow(row);
   }
 
-  async findOneAndUpdate(query: any, update: any, _options?: any): Promise<any> {
-    const existing = await this.findOneBy(query);
-    if (!existing) return null;
+  async findOneAndUpdate(query: any, update: any, options?: { session?: Prisma.TransactionClient; returnDocument?: "before" | "after" }): Promise<any> {
     const inc = update.$inc || {};
     const set = update.$set || update;
-    const row = await prisma.user.update({
+    const db = options?.session ?? prisma;
+    const where: Prisma.UserWhereInput = {};
+    if (query._id) where.id = String(query._id);
+    if (query.email) where.email = String(query.email);
+    if (query.phone) where.phone = String(query.phone);
+    if (query.points?.$gte !== undefined) where.points = { gte: Number(query.points.$gte) };
+    const existing = await db.user.findFirst({ where, select: { id: true } });
+    if (!existing) return null;
+    const row = await db.user.update({
       where: { id: existing.id },
       data: {
         ...(set.name !== undefined ? { name: set.name } : {}),

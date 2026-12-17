@@ -58,6 +58,58 @@ function buildProductWhere(query: Query) {
   if (query.name?.$regex) {
     where.name = { contains: query.name.$regex, mode: "insensitive" };
   }
+  if (query.$text?.$search) {
+    const raw = String(query.$text.$search).trim();
+    if (raw) {
+      const stopWords = new Set([
+        "tìm", "cho", "của", "và", "với", "là", "có", "không",
+        "giúp", "mình", "tôi", "bạn", "mua", "sản", "phẩm",
+        "the", "for", "and",
+      ]);
+      const tokens = raw
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2 && !stopWords.has(t.toLowerCase()));
+      const terms = tokens.length > 0 ? tokens : [raw];
+      where.OR = terms.flatMap((term) => [
+        { name: { contains: term, mode: "insensitive" } },
+        { description: { contains: term, mode: "insensitive" } },
+      ]);
+    }
+  }
+
+  // Public product search may combine text search with variant SKU/product
+  // ids through a Mongo-like `$or` query. The previous adapter silently
+  // ignored this operator, causing an unmatched search to return every
+  // product. Translate it explicitly to Prisma so an empty result stays
+  // empty and the AI can truthfully say that nothing was found.
+  if (Array.isArray(query.$or)) {
+    const orClauses: Record<string, any>[] = [];
+    for (const clause of query.$or) {
+      if (clause?.$text?.$search) {
+        const raw = String(clause.$text.$search).trim();
+        const stopWords = new Set([
+          "tìm", "cho", "của", "và", "với", "là", "có", "không",
+          "giúp", "mình", "tôi", "bạn", "mua", "sản", "phẩm",
+          "the", "for", "and",
+        ]);
+        const terms = raw
+          .split(/\s+/)
+          .map((term) => term.trim())
+          .filter((term) => term.length >= 2 && !stopWords.has(term.toLowerCase()));
+        for (const term of terms.length > 0 ? terms : [raw]) {
+          orClauses.push(
+            { name: { contains: term, mode: "insensitive" } },
+            { description: { contains: term, mode: "insensitive" } },
+          );
+        }
+      } else if (clause?._id?.$in) {
+        orClauses.push({ id: { in: clause._id.$in.map(String) } });
+      }
+    }
+    if (orClauses.length > 0) where.OR = orClauses;
+    else where.OR = [{ id: { in: [] } }];
+  }
   return where;
 }
 
@@ -79,9 +131,16 @@ export class ProductRepository {
         where: { productId: { in: ids } },
       });
       const mapped = variants.map(mapVariantRow);
+      // Group variants by productId in O(V) instead of O(P * V) nested filter
+      const byProductId = new Map<string, any[]>();
+      for (const v of mapped) {
+        const list = byProductId.get(v.productId);
+        if (list) list.push(v);
+        else byProductId.set(v.productId, [v]);
+      }
       for (const p of products) {
         const pid = String(p.id || p._id);
-        p.variants = mapped.filter((v) => v.productId === pid);
+        p.variants = byProductId.get(pid) ?? [];
       }
       return products;
     } else if (products) {

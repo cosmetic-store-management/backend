@@ -4,6 +4,7 @@
  */
 import { injectable, inject } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 import { UserRepository } from "../../identity/user/user.repository.js";
 
 function mapVoucherRow(row: any): any {
@@ -131,11 +132,12 @@ export class VoucherRepository {
   atomicIncrementUsage = async (
     code: string,
     _userId?: string,
-    _session?: any,
+    session?: Prisma.TransactionClient,
     maxAllowed?: number,
   ) => {
     const upper = code.toUpperCase();
-    const voucher = await prisma.voucher.findUnique({ where: { code: upper } });
+    const db = session ?? prisma;
+    const voucher = await db.voucher.findUnique({ where: { code: upper } });
     if (!voucher) {
       throw new Error("Voucher is out of uses or does not exist.");
     }
@@ -147,7 +149,7 @@ export class VoucherRepository {
       throw new Error("Voucher is out of uses or does not exist.");
     }
 
-    const updated = await prisma.voucher.updateMany({
+    const updated = await db.voucher.updateMany({
       where: {
         id: voucher.id,
         ...(limit > 0 ? { usedCount: { lt: limit } } : {}),
@@ -157,20 +159,23 @@ export class VoucherRepository {
     if (updated.count === 0) {
       throw new Error("Voucher is out of uses or does not exist.");
     }
-    return this.findById(voucher.id);
+    const row = await db.voucher.findUnique({ where: { id: voucher.id } });
+    return mapVoucherRow(row);
   };
 
   atomicDecrementUsage = async (
     code: string,
     _userId?: string,
-    _session?: any,
+    session?: Prisma.TransactionClient,
   ) => {
     const upper = code.toUpperCase();
-    await prisma.voucher.updateMany({
+    const db = session ?? prisma;
+    await db.voucher.updateMany({
       where: { code: upper, usedCount: { gt: 0 } },
       data: { usedCount: { decrement: 1 } },
     });
-    return this.findByCode(upper);
+    const row = await db.voucher.findUnique({ where: { code: upper } });
+    return mapVoucherRow(row);
   };
 
   setUsedBy = async (voucherId: any, _objectIds: any[]) => {
@@ -201,9 +206,10 @@ export class VoucherRepository {
   deleteReservation = async (
     voucherId: any,
     userId: string,
-    _session?: any,
+    session?: Prisma.TransactionClient,
   ) => {
-    const res = await prisma.voucherReservation.deleteMany({
+    const db = session ?? prisma;
+    const res = await db.voucherReservation.deleteMany({
       where: { voucherId: String(voucherId), userId: String(userId) },
     });
     return { deletedCount: res.count };

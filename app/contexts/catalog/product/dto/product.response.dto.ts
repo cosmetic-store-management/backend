@@ -1,18 +1,17 @@
 import type { ProductDocument } from "../models/product.schema.js";
-import type { Types } from "mongoose";
 import type { VariantDocument } from "../models/variant.schema.js";
 
 // ─── Populated sub-types ──────────────────────────────────────────────────────
 
 interface PopulatedCategory {
-  _id: Types.ObjectId;
+  _id: string;
   name: string;
   slug: string;
   imageUrl: string;
 }
 
 interface PopulatedBrand {
-  _id: Types.ObjectId;
+  _id: string;
   name: string;
   slug: string;
   imageUrl: string;
@@ -21,9 +20,9 @@ interface PopulatedBrand {
 }
 
 type ProductWithPopulated = Omit<ProductDocument, "categoryId" | "brandId"> & {
-  categoryId: Types.ObjectId | PopulatedCategory;
-  categoryIds?: (Types.ObjectId | PopulatedCategory)[];
-  brandId?: Types.ObjectId | PopulatedBrand;
+  categoryId: string | PopulatedCategory;
+  categoryIds?: (string | PopulatedCategory)[];
+  brandId?: string | PopulatedBrand;
   variants?: VariantDocument[];
 };
 
@@ -70,7 +69,7 @@ export interface ProductResponse {
 // ─── Mapper ───────────────────────────────────────────────────────────────────
 
 const mapCategoryRef = (
-  raw: Types.ObjectId | PopulatedCategory | null | undefined,
+  raw: string | PopulatedCategory | null | undefined,
 ): CategoryRef | null => {
   if (!raw) return null;
   if (typeof raw === "object" && "name" in raw) {
@@ -85,7 +84,7 @@ const mapCategoryRef = (
 };
 
 const mapBrandRef = (
-  raw: Types.ObjectId | PopulatedBrand | null | undefined,
+  raw: string | PopulatedBrand | null | undefined,
 ): BrandRef | null => {
   if (!raw) return null;
   if (typeof raw === "object" && "name" in raw) {
@@ -128,7 +127,7 @@ export const mapProduct = (
     brandId: p.brandId
       ? typeof p.brandId === "object" && "_id" in (p.brandId as any)
         ? (p.brandId as PopulatedBrand)._id.toString()
-        : (p.brandId as Types.ObjectId).toString()
+        : (p.brandId as string).toString()
       : "",
     brand: brandObj,
     brandName: brandObj?.name ?? (product as any).brand ?? "",

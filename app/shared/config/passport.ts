@@ -55,33 +55,37 @@ const verifyCallback = async (
 };
 
 // === GOOGLE STRATEGY ===
-passport.use(
-  new GoogleStrategy(
-    {
-      clientID: GOOGLE_CLIENT_ID,
-      clientSecret: GOOGLE_CLIENT_SECRET,
-      callbackURL: "/api/auth/google/callback",
-      passReqToCallback: true,
-      proxy: true,
-    },
-    verifyCallback
-  )
-);
+if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
+  passport.use(
+    new GoogleStrategy(
+      {
+        clientID: GOOGLE_CLIENT_ID,
+        clientSecret: GOOGLE_CLIENT_SECRET,
+        callbackURL: "/api/auth/google/callback",
+        passReqToCallback: true,
+        proxy: true,
+      },
+      verifyCallback
+    )
+  );
+}
 
 // === FACEBOOK STRATEGY ===
-passport.use(
-  new FacebookStrategy(
-    {
-      clientID: FACEBOOK_APP_ID,
-      clientSecret: FACEBOOK_APP_SECRET,
-      callbackURL: "/api/auth/facebook/callback",
-      profileFields: ["id", "displayName", "photos", "email"],
-      passReqToCallback: true,
-      proxy: true,
-      graphAPIVersion: 'v19.0'
-    },
-    verifyCallback
-  )
-);
+if (FACEBOOK_APP_ID && FACEBOOK_APP_SECRET) {
+  passport.use(
+    new FacebookStrategy(
+      {
+        clientID: FACEBOOK_APP_ID,
+        clientSecret: FACEBOOK_APP_SECRET,
+        callbackURL: "/api/auth/facebook/callback",
+        profileFields: ["id", "displayName", "photos", "email"],
+        passReqToCallback: true,
+        proxy: true,
+        graphAPIVersion: 'v19.0'
+      },
+      verifyCallback
+    )
+  );
+}
 
 export default passport;

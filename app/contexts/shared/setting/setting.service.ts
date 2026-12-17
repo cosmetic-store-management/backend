@@ -1,5 +1,6 @@
 import { injectable, inject } from "tsyringe";
 import { SettingRepository } from "./setting.repository.js";
+import { invalidateBootstrapCache } from "../bootstrap/bootstrap.route.js";
 
 const DEFAULT_SETTINGS = {
   storeName: "GlowUp Cosmetics",
@@ -59,6 +60,7 @@ export class SettingService {
       key: "general_settings",
       value: mergedValue,
     });
+    void invalidateBootstrapCache();
     return saved?.value ?? mergedValue;
   };
 }

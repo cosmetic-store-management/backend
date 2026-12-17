@@ -1,3 +1,4 @@
+import { invalidateBootstrapCache } from "../../shared/bootstrap/bootstrap.route.js";
 import { injectable, inject } from "tsyringe";
 import { BrandRepository } from "./brand.repository.js";
 import { mapBrand } from "./dto/brand.response.dto.js";
@@ -162,7 +163,7 @@ export class BrandService {
     if (newBrand.supplierId) {
       populatedBrand = await this.brandRepo.findById(newBrand._id.toString()) as any;
     }
-    brandCache.del(PUBLIC_CACHE_KEY);
+    brandCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapBrand(populatedBrand, 0);
   }
 
@@ -218,7 +219,7 @@ export class BrandService {
     await this.brandRepo.save(brand);
     const updatedBrand = await this.brandRepo.findById(id);
     const countMap = await this.getBrandProductCounts([id]);
-    brandCache.del(PUBLIC_CACHE_KEY);
+    brandCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapBrand(updatedBrand!, countMap[id] ?? 0);
   }
 
@@ -228,7 +229,7 @@ export class BrandService {
     brand.isActive = isActive;
     await this.brandRepo.save(brand);
     const countMap = await this.getBrandProductCounts([id]);
-    brandCache.del(PUBLIC_CACHE_KEY);
+    brandCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapBrand(brand, countMap[id] ?? 0);
   }
 
@@ -241,6 +242,6 @@ export class BrandService {
       throw conflict(`Cannot delete a brand that has ${productCount} products. Please delete or move the products to another brand first.`);
 
     await this.brandRepo.deleteById(id);
-    brandCache.del(PUBLIC_CACHE_KEY);
+    brandCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
   }
 }

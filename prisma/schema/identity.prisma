@@ -1,5 +1,5 @@
 // ============================================================================
-// IDENTITY CONTEXT (Users, Auth OTP, Loyalty Points, HR Shift/Payroll, Audit)
+// IDENTITY CONTEXT (Users, Auth OTP, Loyalty Points, Audit)
 // ============================================================================
 
 enum UserRole {
@@ -33,11 +33,12 @@ model User {
   reviews          Review[]
   pointHistories   PointHistory[]
   auditLogs        AuditLog[]
-  shiftSchedules   ShiftSchedule[]
   returnRequests   ReturnRequest[] @relation("CustomerReturns")
   processedReturns ReturnRequest[] @relation("ProcessorReturns")
+  posShifts        PosShift[]      @relation("PosShiftOperator")
 
   @@index([role, isActive])
+  @@index([phone])
   @@index([branchId])
 }
 
@@ -64,33 +65,6 @@ model PointHistory {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
-}
-
-model ShiftSchedule {
-  id        String   @id @default(uuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  branchId  String?
-  date      DateTime
-  startTime String
-  endTime   String
-  status    String   @default("scheduled")
-  note      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([userId, date])
-}
-
-model PayrollPeriod {
-  id          String   @id @default(uuid())
-  code        String   @unique
-  startDate   DateTime
-  endDate     DateTime
-  status      String   @default("draft") // draft | approved | paid
-  totalAmount Decimal  @default(0) @db.Decimal(14, 2)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
 }
 
 model AuditLog {

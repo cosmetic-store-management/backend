@@ -12,6 +12,8 @@ model Brand {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   products    Product[]
+
+  @@index([isActive])
 }
 
 model Category {
@@ -26,6 +28,8 @@ model Category {
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
   products    Product[]
+
+  @@index([isActive, parentId])
 }
 
 model Product {
@@ -49,6 +53,7 @@ model Product {
 
   @@index([categoryId, isActive])
   @@index([brandId, isActive])
+  @@index([isActive, createdAt])
 }
 
 model Variant {
@@ -73,8 +78,34 @@ model Variant {
   orderItems            OrderItem[]
   returnItems           ReturnItem[]
   flashSaleItems        FlashSaleItem[]
+  stockReservations     StockReservation[]
 
-  @@index([productId])
+  @@index([productId, isActive])
+  @@index([stock, minStock])
+}
+
+enum StockReservationStatus {
+  reserved
+  confirmed
+  released
+  expired
+}
+
+model StockReservation {
+  id         String                  @id @default(uuid())
+  orderId    String
+  order      Order                   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variantId  String
+  variant    Variant                 @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  quantity   Int
+  expiresAt  DateTime
+  status     StockReservationStatus  @default(reserved)
+  createdAt  DateTime                @default(now())
+  updatedAt  DateTime                @updatedAt
+
+  @@index([orderId, status])
+  @@index([status, expiresAt])
+  @@index([variantId, status])
 }
 
 model Supplier {

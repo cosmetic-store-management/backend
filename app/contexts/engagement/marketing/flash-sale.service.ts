@@ -1,4 +1,4 @@
-import mongoose from "mongoose";
+import { isValidId } from "../../../shared/helpers/id.js";
 import { badRequest, notFound } from "../../../shared/errors/httpErrors.js";
 import { FlashSaleRepository } from "./flash-sale.repository.js";
 import type { CreateFlashSaleInput } from "./dto/flash-sale.request.dto.js";
@@ -60,7 +60,7 @@ export class FlashSaleService {
   };
 
   getFlashSaleById = async (id: string) => {
-    if (!mongoose.Types.ObjectId.isValid(id)) throw badRequest("Invalid ID");
+    if (!isValidId(id)) throw badRequest("Invalid ID");
     const fs = await this.flashSaleRepo.findById(id);
     if (!fs) throw notFound("Flash Sale does not exist");
     return mapFlashSale(fs);
@@ -123,7 +123,7 @@ export class FlashSaleService {
 
     const overlapQuery: any = {
       isActive: true,
-      _id: excludeId ? { $ne: new mongoose.Types.ObjectId(excludeId) } : { $exists: true },
+      _id: excludeId ? { $ne: String(excludeId) } : { $exists: true },
       $or: [
         { startTime: { $lt: end }, endTime: { $gt: start } }
       ]
@@ -150,8 +150,8 @@ export class FlashSaleService {
     const newFs = await this.flashSaleRepo.create({
       ...data,
       items: data.items.map(i => ({
-        productId: new mongoose.Types.ObjectId(i.productId),
-        variantId: new mongoose.Types.ObjectId(i.variantId),
+        productId: String(i.productId),
+        variantId: String(i.variantId),
         flashPrice: i.flashPrice,
         quantityLimit: i.quantityLimit,
         soldQuantity: 0,
@@ -162,7 +162,7 @@ export class FlashSaleService {
   };
 
   updateFlashSale = async (id: string, data: CreateFlashSaleInput) => {
-    if (!mongoose.Types.ObjectId.isValid(id)) throw badRequest("Invalid ID");
+    if (!isValidId(id)) throw badRequest("Invalid ID");
     const fs = await this.flashSaleRepo.findById(id);
     if (!fs) throw notFound("Flash Sale does not exist");
 
@@ -175,8 +175,8 @@ export class FlashSaleService {
           (old: any) => old.variantId._id.toString() === i.variantId
         );
         return {
-          productId: new mongoose.Types.ObjectId(i.productId),
-          variantId: new mongoose.Types.ObjectId(i.variantId),
+          productId: String(i.productId),
+          variantId: String(i.variantId),
           flashPrice: i.flashPrice,
           quantityLimit: i.quantityLimit,
           soldQuantity: existingItem ? existingItem.soldQuantity : 0,
@@ -188,7 +188,7 @@ export class FlashSaleService {
   };
 
   deleteFlashSale = async (id: string) => {
-    if (!mongoose.Types.ObjectId.isValid(id)) throw badRequest("Invalid ID");
+    if (!isValidId(id)) throw badRequest("Invalid ID");
     const fs = await this.flashSaleRepo.findById(id);
     if (!fs) throw notFound("Flash Sale does not exist");
     await this.flashSaleRepo.deleteById(id);

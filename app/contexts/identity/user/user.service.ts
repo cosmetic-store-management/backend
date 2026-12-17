@@ -1,5 +1,5 @@
+import { createNoopSession } from "../../../shared/database/prisma.js";
 // ReviewService removed — UserService now communicates via eventBus (user.deleted event)
-import mongoose from "mongoose";
 
 import { getTierBySpending, getNextTier, TIERS, type TierKey } from "./tier.constants.js";
 import { UserRepository } from "./user.repository.js";
@@ -66,6 +66,7 @@ export class UserService {
         }], session);
       } catch (err) {
         console.error("Error handling user.points.added:", err);
+        throw err;
       }
     });
 
@@ -116,7 +117,7 @@ export class UserService {
   }
 
   async updateCurrentUser(userId: string, data: UpdateProfileInput) {
-    const session = await mongoose.startSession();
+    const session = createNoopSession();
     session.startTransaction();
     try {
       const user = await this.userRepo.findById(userId);
@@ -466,7 +467,7 @@ export class UserService {
   async toggleFavorite(userId: string, productId: string) {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
-    const productObjectId = new mongoose.Types.ObjectId(productId);
+    const productObjectId = String(productId);
     const favorites = user.favorites || [];
     const index = favorites.findIndex((id: any) => id.toString() === productId);
     if (index !== -1) favorites.splice(index, 1);
@@ -491,7 +492,7 @@ export class UserService {
   async recordRecentlyViewed(userId: string, productId: string) {
     const user = await this.userRepo.findById(userId);
     if (!user) throw notFound("User not found");
-    const productObjectId = new mongoose.Types.ObjectId(productId);
+    const productObjectId = String(productId);
     const viewed = user.recentlyViewed || [];
     const index = viewed.findIndex((id: any) => id.toString() === productId);
     if (index !== -1) viewed.splice(index, 1);
@@ -530,7 +531,7 @@ export class UserService {
     return { success: true };
   }
 
-  async getOrCreateGuestUser(phone: string, name: string, session?: mongoose.ClientSession, role: string = "guest"): Promise<UserDocument> {
+  async getOrCreateGuestUser(phone: string, name: string, session?: any, role: string = "guest"): Promise<UserDocument> {
     let customerUser = await this.userRepo.findOneBy({ phone }, session ?? undefined);
     if (!customerUser) {
       const generatedPassword = generateSecurePassword("KH_");

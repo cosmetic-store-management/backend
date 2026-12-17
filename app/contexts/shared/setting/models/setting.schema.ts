@@ -1,4 +1,3 @@
-import mongoose, { Document, Schema } from "mongoose";
 
 export interface ISetting {
   key: string;
@@ -6,17 +5,6 @@ export interface ISetting {
   description: string;
 }
 
-export type SettingDocument = Document & ISetting;
+export type SettingDocument = { _id: any; id?: string } & ISetting;
 
-const settingSchema = new Schema<SettingDocument>(
-  {
-    key: { type: String, required: true, unique: true, trim: true },
-    value: { type: Schema.Types.Mixed, required: true },
-    description: { type: String, trim: true, default: "" },
-  },
-  { timestamps: true, collection: "settings", versionKey: false },
-);
-
-const Setting = mongoose.model<SettingDocument>("Setting", settingSchema);
-
-export default Setting;
+export default {} as any;

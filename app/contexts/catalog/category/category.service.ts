@@ -1,9 +1,10 @@
+import { invalidateBootstrapCache } from "../../shared/bootstrap/bootstrap.route.js";
+import { isValidId } from "../../../shared/helpers/id.js";
 import { injectable, inject } from "tsyringe";
 import { CategoryRepository } from "./category.repository.js";
 import { mapCategory } from "./dto/category.response.dto.js";
 import { badRequest, notFound, conflict } from "../../../shared/errors/httpErrors.js";
 import type { CreateCategoryInput, UpdateCategoryInput } from "./dto/category.request.dto.js";
-import mongoose from "mongoose";
 import NodeCache from "node-cache";
 
 const slugify = (text: string): string =>
@@ -36,7 +37,7 @@ export class CategoryService {
 
   private async parseParentId(parentId: string | null | undefined) {
     if (!parentId) return null;
-    if (!mongoose.Types.ObjectId.isValid(parentId)) {
+    if (!isValidId(parentId)) {
       throw badRequest("Parent category id is invalid");
     }
 
@@ -190,7 +191,7 @@ export class CategoryService {
       slug,
       sortOrder,
     });
-    categoryCache.del(PUBLIC_CACHE_KEY);
+    categoryCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapCategory(newCategory);
   }
 
@@ -226,7 +227,7 @@ export class CategoryService {
     }
 
     await this.categoryRepo.save(category);
-    categoryCache.del(PUBLIC_CACHE_KEY);
+    categoryCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapCategory(category);
   }
 
@@ -235,7 +236,7 @@ export class CategoryService {
     if (!category) throw notFound("Category not found");
     category.isActive = isActive;
     await this.categoryRepo.save(category);
-    categoryCache.del(PUBLIC_CACHE_KEY);
+    categoryCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
     return mapCategory(category);
   }
 
@@ -245,6 +246,6 @@ export class CategoryService {
     const hasProducts = await this.categoryRepo.hasProducts(category._id.toString());
     if (hasProducts) throw badRequest("Cannot delete a category that has products in it");
     await this.categoryRepo.deleteById(id);
-    categoryCache.del(PUBLIC_CACHE_KEY);
+    categoryCache.del(PUBLIC_CACHE_KEY); void invalidateBootstrapCache();
   }
 }

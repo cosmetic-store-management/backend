@@ -27,3 +27,17 @@ export async function disconnectPostgres(): Promise<void> {
   await prisma.$disconnect();
   logger.info("🐘 Disconnected from PostgreSQL");
 }
+
+/**
+ * Lightweight session stub replacing legacy `mongoose.startSession()` calls in services
+ * whose repositories have already been migrated to Prisma/PostgreSQL.
+ */
+export function createNoopSession(): any {
+  return {
+    startTransaction: () => {},
+    commitTransaction: async () => {},
+    abortTransaction: async () => {},
+    endSession: async () => {},
+    inTransaction: () => false,
+  };
+}

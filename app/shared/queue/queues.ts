@@ -5,6 +5,7 @@ export const QUEUE_NAMES = {
   AUDIT_LOG: "audit-log-queue",
   ORDER_POST_PROCESS: "order-post-process-queue",
   STOCK_SYNC: "stock-sync-queue",
+  MAINTENANCE: "maintenance-queue",
 } as const;
 
 export interface EmailJobPayload {
