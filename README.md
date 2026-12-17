@@ -1,87 +1,19 @@
-# Cosmetic Shop Backend
+# Cosmetic Shop Commerce Backend
 
-> **Stack:** Express 5 · TypeScript · Mongoose (MongoDB) · Zod · JWT  
-> **Kiến trúc:** Modular 3-Tier — Controller → Service → Repository
+Commerce Backend là nguồn sự thật cho catalog, giá, tồn kho, giỏ hàng, đơn
+hàng, thanh toán, vận chuyển và đổi trả. Repository này được build và deploy
+độc lập với Frontend và AI Shopping Assistant.
 
----
+## Runtime và cấu trúc
 
-## Cấu trúc dự án
+- Express 5 + TypeScript + Prisma/PostgreSQL.
+- Redis cho idempotency, reservation và BullMQ.
+- HTTP API và worker là hai process dùng chung một image.
+- `app/contexts/` chứa identity, catalog, sales, engagement và shared.
+- `prisma/schema/` chứa schema/migrations; `tests/` chứa unit/integration.
 
-```
-cnpm-be/
-├── server.ts                         # Entry point
-├── app/
-│   ├── models/                       # Mongoose schemas
-│   │   ├── user.schema.ts
-│   │   ├── product.schema.ts
-│   │   ├── variant.schema.ts
-│   │   ├── order.schema.ts
-│   │   ├── voucher.schema.ts
-│   │   ├── review.schema.ts
-│   │   ├── category.schema.ts
-│   │   ├── brand.schema.ts
-│   │   ├── supplier.schema.ts
-│   │   ├── inventory-transaction.schema.ts
-│   │   ├── audit-log.schema.ts
-│   │   ├── point-history.schema.ts
-│   │   └── ...
-│   ├── modules/                      # Business logic (3-tier mỗi module)
-│   │   ├── auth/                     # Xác thực & phân quyền
-│   │   │   ├── auth.controller.ts
-│   │   │   ├── auth.service.ts
-│   │   │   ├── auth.repository.ts
-│   │   │   └── dto/
-│   │   │       ├── auth.request.dto.ts
-│   │   │       └── auth.response.dto.ts
-│   │   ├── user/                     # Quản lý người dùng
-│   │   ├── product/                  # Sản phẩm & biến thể
-│   │   ├── order/                    # Đơn hàng & checkout
-│   │   │   ├── order.service.ts
-│   │   │   ├── order.repository.ts
-│   │   │   ├── order.checkout.ts     # Checkout logic
-│   │   │   ├── order.payment.ts      # VNPay integration
-│   │   │   ├── order.shipping.ts     # Shipping fee calculation
-│   │   │   └── order.helper.ts       # Constants & helpers
-│   │   ├── voucher/                  # Voucher & wallet
-│   │   ├── review/                   # Đánh giá sản phẩm
-│   │   ├── inventory/                # Kho hàng & nhập hàng
-│   │   ├── audit-log/                # Nhật ký hành động admin
-│   │   ├── category/                 # Danh mục
-│   │   ├── brand/                    # Thương hiệu
-│   │   ├── setting/                  # Cấu hình hệ thống
-│   │   └── dev/                      # Tools phát triển
-│   ├── middlewares/
-│   │   ├── auth.middleware.ts        # JWT authentication
-│   │   └── validate.middleware.ts    # Zod validation
-│   └── shared/
-│       ├── errors/
-│       │   └── httpErrors.ts         # Custom HTTP errors
-│       ├── helpers/
-│       │   ├── response.ts           # Response helpers
-│       │   ├── catchAsync.ts
-│       │   └── sanitize.ts
-│       └── email/
-│           └── email.service.ts      # SendGrid/Resend
-├── tests/
-│   ├── unit/                         # Vitest unit tests (mock repository)
-│   │   ├── auth.service.test.ts
-│   │   ├── voucher.service.test.ts
-│   │   ├── review.service.test.ts
-│   │   ├── inventory.service.test.ts
-│   │   ├── order.service.test.ts
-│   │   └── product.service.test.ts
-│   └── integration/                  # Vitest integration tests (mongodb-memory-server)
-│       ├── helpers/
-│       │   └── db-helper.ts          # Shared test DB setup
-│       ├── auth.integration.test.ts
-│       ├── voucher.integration.test.ts
-│       ├── review.integration.test.ts
-│       ├── inventory.integration.test.ts
-│       ├── product.integration.test.ts
-│       └── order.integration.test.ts
-├── vitest.config.ts
-└── package.json
-```
+Backend không import code từ Frontend hoặc AI. Hai repository đó chỉ giao tiếp
+qua HTTP contract.
 
 ---
 
@@ -105,27 +37,35 @@ npm run build
 
 ## Biến môi trường
 
-Tạo file `.env` tại root `cnpm-be/`:
+Copy `.env.example` thành `.env` tại root repository:
 
 ```env
-MONGODB_URI=mongodb://localhost:27017/cosmetic-shop
+PORT=3001
+NODE_ENV=development
+DATABASE_URL="postgresql://cosmetic:cosmetic_secret@localhost:5432/cosmetic_shop?schema=public"
+REDIS_URL=redis://localhost:6379
 JWT_SECRET=your_jwt_secret_min_32_chars
 JWT_REFRESH_SECRET=your_refresh_secret_min_32_chars
 JWT_EXPIRES_IN=15m
-JWT_REFRESH_EXPIRES_IN=7d
+CORS_ORIGIN=http://localhost:5173
+FRONTEND_URL=http://localhost:5173
+SHIPPING_WEBHOOK_SECRET=change-me
+```
 
-# SendGrid hoặc Resend (chọn 1)
-SENDGRID_API_KEY=your_key
-RESEND_API_KEY=your_key
-FROM_EMAIL=no-reply@yourdomain.com
+Sau khi PostgreSQL hoạt động, đồng bộ schema bằng:
 
-PORT=8000
-NODE_ENV=development
+```bash
+npx prisma migrate deploy
 ```
 
 ---
 
 ## Chạy Tests
+
+```bash
+# Production schema migration
+npm run prisma:migrate:deploy
+```
 
 ```bash
 # Tất cả tests (unit + integration)
@@ -134,7 +74,7 @@ npm test
 # Chỉ unit tests (nhanh, không cần DB)
 npm run test:unit
 
-# Chỉ integration tests (dùng mongodb-memory-server)
+# Chỉ integration tests (cần DATABASE_URL)
 npm run test:integration
 
 # Watch mode (phát triển)
@@ -142,6 +82,24 @@ npm run test:watch
 
 # Coverage report
 npm run test:coverage
+```
+
+## Deployment contract
+
+Frontend gọi backend qua `VITE_API_URL`; AI gọi backend qua `BACKEND_URL`.
+Production cần cấu hình `CORS_ORIGIN` và `FRONTEND_URL` bằng URL thật của
+Frontend. Không dùng hostname Docker như `backend`, `postgres` hoặc `qdrant`
+trong deployment độc lập trừ khi các container thực sự cùng network.
+
+```bash
+docker build -t cosmetic-commerce-backend .
+docker run --env-file .env.docker -p 3001:5000 cosmetic-commerce-backend
+```
+
+Worker dùng cùng image nhưng override command:
+
+```bash
+node dist/worker.js
 ```
 
 ---
@@ -231,7 +189,7 @@ Service (business logic, validation, orchestration)
     ↓
 Repository (data access, DB queries)
     ↓
-Mongoose Schema (MongoDB)
+Prisma Schema (PostgreSQL)
 ```
 
 ### DTOs (Data Transfer Objects)

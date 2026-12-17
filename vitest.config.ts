@@ -10,14 +10,14 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "lcov", "html"],
       include: [
-        "app/modules/**/*.service.ts",
-        "app/modules/**/*.repository.ts",
+        "app/contexts/**/*.service.ts",
+        "app/contexts/**/*.repository.ts",
       ],
-      exclude: ["app/modules/dev/**"],
+      exclude: ["app/**/domain/**", "app/**/dto/**"],
     },
-    // Run sequentially to avoid MongoDB transaction locks across tests
+    // Run sequentially to keep transactional PostgreSQL tests deterministic.
     fileParallelism: false,
-    // Timeout cho integration tests (mongodb-memory-server cần thời gian khởi động)
+    // Integration tests may need time to start a PostgreSQL-backed environment.
     hookTimeout: 120_000,
     testTimeout: 15_000,
   },
