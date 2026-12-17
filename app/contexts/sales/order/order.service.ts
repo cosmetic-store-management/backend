@@ -1,3 +1,4 @@
+import { createNoopSession } from "../../../shared/database/prisma.js";
 import { SYSTEM_ACTOR_ID } from "../../../shared/helpers/crypto-code.js";
 import type { OrderDocument } from "./models/order.schema.js";
 import { TransactionRepository } from "./transaction/transaction.repository.js";
@@ -19,7 +20,6 @@ import {
   UpdateOrderStatusInput,
   UpdateOrderDetailsInput,
 } from "./dto/order.request.dto.js";
-import mongoose from "mongoose";
 import { VoucherService } from "../voucher/voucher.service.js";
 
 import {
@@ -52,7 +52,7 @@ interface AdminOrderQuery {
 
 @injectable()
 export class OrderService {
-  public getOrderActivities = async (orderId: string | mongoose.Types.ObjectId) => this.orderActivityService.getOrderActivities(orderId);
+  public getOrderActivities = async (orderId: string | string) => this.orderActivityService.getOrderActivities(orderId);
   constructor(
     @inject(OrderRepository) private readonly orderRepo: OrderRepository,
     @inject(InventoryRepository) private readonly inventoryRepo: InventoryRepository,
@@ -70,8 +70,9 @@ export class OrderService {
 
   restoreStock = async (
   items: any[],
-  session?: mongoose.ClientSession,
+  session?: any,
   operatorId?: string,
+  orderId?: string,
 ): Promise<void> => {
   // Sort by variantId to prevent Deadlock when locking multiple variant documents
   const sortedItems = [...items].sort((a, b) =>
@@ -91,6 +92,40 @@ export class OrderService {
         ? item.costPriceTotal / item.quantity
         : 0;
 
+      const allocations = Array.isArray(item.batchAllocations)
+        ? item.batchAllocations
+        : [];
+      if (allocations.length > 0) {
+        for (const allocation of allocations) {
+          await this.inventoryRepo.updateBatch(
+            allocation.batchId,
+            { $inc: { remainingQty: Number(allocation.quantity) } },
+            session,
+          );
+        }
+      } else {
+        // Legacy orders do not have batch allocation data. Preserve their
+        // quantity by creating a traceable cancellation batch.
+        await this.inventoryRepo.createBatch({
+          variantId: item.variantId.toString(),
+          goodsReceiptId: null,
+          batchCode: `CANCEL-${Date.now()}-${item.variantId}`,
+          importPrice: avgCostPrice,
+          originalQty: item.quantity,
+          remainingQty: item.quantity,
+        }, session);
+      }
+
+      await this.inventoryRepo.createTransaction({
+        code: `TXCANCEL-${Date.now()}-${item.variantId}`,
+        variantId: item.variantId.toString(),
+        type: "in",
+        qty: item.quantity,
+        price: avgCostPrice,
+        creatorId: operatorId || SYSTEM_ACTOR_ID,
+        date: new Date(),
+      }, session);
+
       await eventBus.emitAsync("inventory.stock.restored", {
         productId: item.productId,
         variantId: item.variantId,
@@ -101,6 +136,13 @@ export class OrderService {
         session,
       });
     }
+  }
+  if (orderId) {
+    await this.inventoryRepo.updateStockReservationsForOrder(
+      orderId,
+      "reserved",
+      "released",
+    );
   }
 };
 
@@ -248,6 +290,10 @@ export class OrderService {
     order.transactionId = data.transactionId.trim();
   }
 
+  if (data.trackingCode !== undefined) {
+    order.trackingCode = data.trackingCode.trim() || null;
+  }
+
   if (data.receiverName !== undefined) {
     const normalized = data.receiverName.trim();
     if (!normalized) throw badRequest("Recipient name is required");
@@ -259,7 +305,7 @@ export class OrderService {
     order.phone = normalized;
   }
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
@@ -269,6 +315,7 @@ export class OrderService {
       receiverName: order.receiverName,
       phone: order.phone,
       completedAt: order.completedAt,
+      trackingCode: order.trackingCode,
     };
 
     const updatedOrder = await this.orderRepo.findOneAndUpdateOrder(
@@ -324,7 +371,7 @@ export class OrderService {
         order.paymentStatus = "refund_pending";
       }
 
-      await this.restoreStock(items, session, requestUser?._id?.toString());
+      await this.restoreStock(items, session, requestUser?._id?.toString(), order._id?.toString());
       if (order.voucherCode) {
         await this.voucherService.decrementVoucherUsage(order.voucherCode, order.userId?.toString(), session);
       }
@@ -511,7 +558,7 @@ export class OrderService {
   order.returnReason = reason.trim();
   order.returnImages = images || [];
   order.returnRequestedAt = new Date();
-  await order.save();
+  await this.orderRepo.saveOrder(order);
 
   return mapOrder(order, (order as any).items || []);
 };
@@ -524,7 +571,7 @@ export class OrderService {
     throw badRequest("The order is not in return request status");
   }
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
@@ -536,7 +583,7 @@ export class OrderService {
 
     // Khôi phục kho
     const items = (order as any).items || [];
-    await this.restoreStock(items, session, _requestUser?._id?.toString());
+    await this.restoreStock(items, session, _requestUser?._id?.toString(), order._id?.toString());
 
     // Xử lý Điểm
     if (order.userId) {
@@ -635,7 +682,7 @@ export class OrderService {
   // Khôi phục lại trạng thái completed
   order.orderStatus = "completed";
   order.returnRejectReason = rejectReason.trim();
-  await order.save();
+  await this.orderRepo.saveOrder(order);
 
   // Gửi email từ chối
   if (order.userId) {
@@ -664,7 +711,7 @@ export class OrderService {
   if (order.orderStatus !== "pending")
     throw badRequest("Only pending orders can be cancelled");
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
@@ -681,7 +728,7 @@ export class OrderService {
     order = updatedOrder as any;
 
     const items = (order as any).items || [];
-    await this.restoreStock(items, session, requestUser?._id?.toString());
+    await this.restoreStock(items, session, requestUser?._id?.toString(), order._id?.toString());
 
     if (order.voucherCode) {
       await this.voucherService.decrementVoucherUsage(order.voucherCode, order.userId?.toString(), session);
@@ -734,7 +781,7 @@ export class OrderService {
   if (order.orderStatus !== "pending")
     throw badRequest("Only pending orders can be cancelled");
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
@@ -753,7 +800,7 @@ export class OrderService {
     order = updatedOrder as any;
 
     const items = (order as any).items || [];
-    await this.restoreStock(items, session, order.userId?.toString());
+    await this.restoreStock(items, session, order.userId?.toString(), order._id?.toString());
 
     if (order.voucherCode) {
       await this.voucherService.decrementVoucherUsage(order.voucherCode, order.userId?.toString(), session);
@@ -796,12 +843,12 @@ export class OrderService {
   if (order.orderStatus !== "pending")
     throw badRequest("Only pending orders can be cancelled");
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
     const items = (order as any).items || [];
-    await this.restoreStock(items, session, order.userId?.toString());
+    await this.restoreStock(items, session, order.userId?.toString(), order._id?.toString());
 
     if (order.voucherCode) {
       await this.voucherService.decrementVoucherUsage(order.voucherCode, order.userId?.toString(), session);
@@ -863,7 +910,7 @@ export class OrderService {
     throw badRequest("This order is not in refund pending status");
   }
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {
@@ -960,7 +1007,7 @@ export class OrderService {
     order.returnReason = returnReason.trim();
   }
 
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   try {

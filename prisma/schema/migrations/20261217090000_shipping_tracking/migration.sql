@@ -1,0 +1,11 @@
+ALTER TABLE "Order"
+  ADD COLUMN IF NOT EXISTS "shippingProvider" TEXT,
+  ADD COLUMN IF NOT EXISTS "shippingStatus" TEXT,
+  ADD COLUMN IF NOT EXISTS "trackingCode" TEXT,
+  ADD COLUMN IF NOT EXISTS "estimatedDelivery" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "shippedAt" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "deliveredAt" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "shippingRaw" JSONB;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "Order_trackingCode_key"
+  ON "Order"("trackingCode");

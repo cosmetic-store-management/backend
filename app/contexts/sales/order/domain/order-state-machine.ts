@@ -8,7 +8,8 @@ import type { OrderStatus } from "../models/order.schema.js";
 const ALLOWED_ORDER_TRANSITIONS = {
   pending: ["processing", "cancelled"],
   processing: ["shipping", "completed", "cancelled"],
-  shipping: ["completed", "cancelled"],
+  shipping: ["completed", "delivery_failed", "cancelled"],
+  delivery_failed: ["shipping", "cancelled"],
   completed: ["return_pending", "returned"],
   return_pending: ["returned", "completed"],
   cancelled: [],

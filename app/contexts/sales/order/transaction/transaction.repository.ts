@@ -13,16 +13,24 @@ function mapTx(row: any): any {
 @injectable()
 export class TransactionRepository {
   async createTransaction(data: any, _session?: any): Promise<any> {
-    const row = await prisma.paymentTransaction.create({
-      data: {
+    const providerTransactionId = String(
+      data.providerTransactionId || data.transactionId || `TX-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    );
+    const row = await prisma.paymentTransaction.upsert({
+      where: { providerTransactionId },
+      create: {
         orderId: String(data.orderId),
-        paymentMethod: String(data.paymentMethod),
-        providerTransactionId: String(data.providerTransactionId),
+        paymentMethod: String(data.paymentMethod || data.method || "unknown"),
+        providerTransactionId,
         amount: Number(data.amount),
         currency: data.currency || "VND",
         type: data.type || "charge",
         status: data.status || "pending",
-        metaData: data.metaData ?? undefined,
+        metaData: data.metaData ?? data.details ?? undefined,
+      },
+      update: {
+        status: data.status || undefined,
+        metaData: data.metaData ?? data.details ?? undefined,
       },
     });
     return mapTx(row);
@@ -30,22 +38,28 @@ export class TransactionRepository {
 
   async createTransactions(data: any[], _session?: any): Promise<any[]> {
     const results = await prisma.$transaction(
-      data.map((d) =>
-        prisma.paymentTransaction.create({
-          data: {
+      data.map((d) => {
+        const providerTransactionId = String(
+          d.providerTransactionId || d.transactionId || `TX-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        );
+        return prisma.paymentTransaction.upsert({
+          where: { providerTransactionId },
+          create: {
             orderId: String(d.orderId),
-            paymentMethod: String(d.paymentMethod),
-            providerTransactionId: String(
-              d.providerTransactionId || `TX-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            ),
+            paymentMethod: String(d.paymentMethod || d.method || "unknown"),
+            providerTransactionId,
             amount: Number(d.amount),
             currency: d.currency || "VND",
             type: d.type || "charge",
             status: d.status || "pending",
-            metaData: d.metaData ?? undefined,
+            metaData: d.metaData ?? d.details ?? undefined,
           },
-        }),
-      ),
+          update: {
+            status: d.status || undefined,
+            metaData: d.metaData ?? d.details ?? undefined,
+          },
+        });
+      }),
     );
     return results.map(mapTx);
   }

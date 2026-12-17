@@ -6,6 +6,7 @@ enum OrderStatus {
   pending
   processing
   shipping
+  delivery_failed
   completed
   cancelled
   return_pending
@@ -25,6 +26,7 @@ enum PaymentMethod {
 enum PaymentStatus {
   pending
   paid
+  partially_refunded
   failed
   refund_pending
   refunded
@@ -48,6 +50,7 @@ model CartItem {
   createdAt DateTime @default(now())
 
   @@unique([cartId, variantId])
+  @@index([variantId])
 }
 
 model Order {
@@ -58,7 +61,10 @@ model Order {
   creatorId          String?
   creator            User?         @relation("CreatorOrders", fields: [creatorId], references: [id], onDelete: SetNull)
   branchId           String?       // Reserved for Phase 2 Multi-Branch
+  posShiftId         String?
+  posShift           PosShift?     @relation(fields: [posShiftId], references: [id], onDelete: SetNull)
   channel            String        @default("online") // online | pos
+  receiptNumber      String?       @unique
   receiverName       String
   phone              String
   province           String
@@ -68,6 +74,13 @@ model Order {
   orderStatus        OrderStatus   @default(pending)
   paymentMethod      PaymentMethod
   paymentStatus      PaymentStatus @default(pending)
+  shippingProvider   String?
+  shippingStatus     String?       // pending | ready | picked_up | delivering | delivered | failed | returned
+  trackingCode       String?       @unique
+  estimatedDelivery  DateTime?
+  shippedAt          DateTime?
+  deliveredAt        DateTime?
+  shippingRaw        Json?
   subtotal           Decimal       @db.Decimal(14, 2)
   shippingFee        Decimal       @default(0) @db.Decimal(14, 2)
   voucherCode        String        @default("")
@@ -75,6 +88,8 @@ model Order {
   tierDiscountAmount Decimal       @default(0) @db.Decimal(14, 2)
   totalAmount        Decimal       @db.Decimal(14, 2)
   totalCost          Decimal       @default(0) @db.Decimal(14, 2)
+  usedPoints         Int           @default(0)
+  earnedPoints       Int           @default(0)
   idempotencyKey     String?       @unique
   note               String        @default("")
   completedAt        DateTime?
@@ -87,10 +102,41 @@ model Order {
   paymentTransactions PaymentTransaction[]
   activities          OrderActivity[]
   returnRequests      ReturnRequest[]
+  stockReservations   StockReservation[]
 
   @@index([userId, createdAt])
   @@index([orderStatus, completedAt])
+  @@index([orderStatus, createdAt])
+  @@index([paymentStatus, createdAt])
   @@index([channel, createdAt])
+  @@index([posShiftId, createdAt])
+}
+
+enum PosShiftStatus {
+  open
+  closed
+  reconciled
+}
+
+model PosShift {
+  id              String        @id @default(uuid())
+  code            String        @unique
+  operatorId      String
+  operator        User          @relation("PosShiftOperator", fields: [operatorId], references: [id], onDelete: Restrict)
+  openedAt        DateTime      @default(now())
+  closedAt        DateTime?
+  openingCash     Decimal       @db.Decimal(14, 2)
+  expectedCash    Decimal?      @db.Decimal(14, 2)
+  actualCash      Decimal?      @db.Decimal(14, 2)
+  variance        Decimal?      @db.Decimal(14, 2)
+  status          PosShiftStatus @default(open)
+  closingNote     String?
+  orders          Order[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([operatorId, status])
+  @@index([openedAt, status])
 }
 
 model OrderItem {
@@ -107,6 +153,7 @@ model OrderItem {
   quantity       Int
   lineTotal      Decimal @db.Decimal(14, 2)
   costPriceTotal Decimal @default(0) @db.Decimal(14, 2)
+  batchAllocations Json?
 
   @@index([orderId])
   @@index([variantId])
@@ -192,6 +239,9 @@ model ReturnItem {
   unitPrice       Decimal       @db.Decimal(14, 2)
   refundAmount    Decimal       @db.Decimal(14, 2)
   condition       String        @default("resellable") // resellable | damaged
+
+  @@index([returnRequestId])
+  @@index([variantId])
 }
 
 model Voucher {
@@ -209,6 +259,8 @@ model Voucher {
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
   reservations      VoucherReservation[]
+
+  @@index([isActive, startDate, endDate])
 }
 
 model VoucherReservation {
@@ -221,4 +273,5 @@ model VoucherReservation {
   createdAt DateTime @default(now())
 
   @@index([voucherId, expiresAt])
+  @@index([voucherId, userId])
 }

@@ -1,9 +1,10 @@
+import { isValidId } from "../../../../shared/helpers/id.js";
+import { createNoopSession } from "../../../../shared/database/prisma.js";
 import { injectable, inject } from "tsyringe";
 import { OrderRepository } from "../order.repository.js";
 import { InventoryRepository } from "../../../catalog/inventory/inventory.repository.js";
 import { VoucherService } from "../../voucher/voucher.service.js";
 import { FlashSaleRepository } from "../../../engagement/marketing/flash-sale.repository.js";
-import mongoose from "mongoose";
 import { CartRepository } from "../../cart/cart.repository.js";
 import { UserService } from "../../../identity/user/user.service.js";
 import { InventoryService } from "../../../catalog/inventory/inventory.service.js";
@@ -21,6 +22,7 @@ import {
 import { OrderActivityService } from "../order-activity.service.js";
 import { calcShippingFeeFromSettings } from "../shipping/shipping.service.js";
 import { sendOrderSuccessEmail } from "../../../../shared/email/email.service.js";
+import { PosShiftRepository } from "../../pos/pos-shift.repository.js";
 
 
 
@@ -46,10 +48,11 @@ export class CheckoutService {
     @inject(UserService) private readonly userService: UserService,
     @inject(InventoryService) private readonly inventoryService: InventoryService,
     @inject(CartRepository) private readonly cartRepo: CartRepository,
-    @inject(OrderActivityService) private readonly orderActivityService: OrderActivityService
+    @inject(OrderActivityService) private readonly orderActivityService: OrderActivityService,
+    @inject(PosShiftRepository) private readonly posShiftRepo: PosShiftRepository
   ) {}
 
-  private async getUserTotalSpent(userId: string | mongoose.Types.ObjectId): Promise<number> {
+  private async getUserTotalSpent(userId: string | string): Promise<number> {
     return this.orderRepo.aggregateUserTotalSpent(userId);
   }
 
@@ -83,9 +86,9 @@ export class CheckoutService {
   const variantMap = new Map(variantsList.map(v => [v._id.toString(), v]));
 
   for (const item of data.items) {
-    if (!mongoose.Types.ObjectId.isValid(item.productId))
+    if (!isValidId(item.productId))
       throw badRequest("Invalid productId");
-    if (!item.variantId || !mongoose.Types.ObjectId.isValid(item.variantId))
+    if (!item.variantId || !isValidId(item.variantId))
       throw badRequest("Invalid variantId");
 
     const variant = variantMap.get(item.variantId);
@@ -288,9 +291,9 @@ export class CheckoutService {
   const variantMap = new Map(variantsList.map(v => [v._id.toString(), v]));
 
   for (const item of data.items) {
-    if (!mongoose.Types.ObjectId.isValid(item.productId))
+    if (!isValidId(item.productId))
       throw badRequest("Invalid productId");
-    if (!item.variantId || !mongoose.Types.ObjectId.isValid(item.variantId))
+    if (!item.variantId || !isValidId(item.variantId))
       throw badRequest("Invalid variantId");
 
     const product = productMap.get(item.productId);
@@ -428,11 +431,12 @@ export class CheckoutService {
   );
 
   // 4. Bắt đầu Transaction cho Checkout
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   let newOrder;
   let orderItems;
+  const deductions: { variantId: string; allocations: { batchId: string; quantity: number }[] }[] = [];
 
   try {
     // Trừ tồn kho trước (Atomic Increment with conditions within session)
@@ -442,19 +446,14 @@ export class CheckoutService {
       a.variantId.toString().localeCompare(b.variantId.toString())
     );
     for (const item of sortedItemsToDeduct) {
-      await this.orderRepo.decrementVariantStock(
-        item.variantId.toString(),
-        item.quantity,
-        session
-      );
-
-      const costPriceTotal = await this.inventoryService.deductBatchesFIFO(
+      const batchDeduction = await this.inventoryService.deductVariantStockAndBatches(
         item.variantId,
         item.quantity,
-        session
       );
-      item.costPriceTotal = costPriceTotal;
-      orderTotalCost += costPriceTotal;
+      item.costPriceTotal = batchDeduction.totalCost;
+      item.batchAllocations = batchDeduction.allocations;
+      deductions.push({ variantId: String(item.variantId), allocations: batchDeduction.allocations });
+      orderTotalCost += batchDeduction.totalCost;
 
       await eventBus.emitAsync("inventory.stock.deducted", {
         productId: item.productId,
@@ -507,6 +506,18 @@ export class CheckoutService {
 
     orderItems = (newOrder as any).items;
 
+    await this.inventoryService.createStockReservations(
+      String(newOrder._id),
+      normalizedItems.map((item: any) => ({
+        variantId: String(item.variantId),
+        quantity: item.quantity,
+      })),
+      new Date(Date.now() + 15 * 60 * 1000),
+      data.channel === "pos" || ["cod", "cash"].includes(data.paymentMethod)
+        ? "confirmed"
+        : "reserved",
+    );
+
     // Tăng lượt sử dụng voucher
     if (finalVoucherCode) {
       await this.voucherService.incrementVoucherUsage(finalVoucherCode, user._id.toString(), session);
@@ -546,6 +557,15 @@ export class CheckoutService {
   } catch (error: any) {
     await session.abortTransaction();
 
+    // Repositories currently own their atomic inventory transaction. Compensate
+    // every completed deduction if a later checkout step fails.
+    for (const deduction of deductions.reverse()) {
+      await this.inventoryService.restoreVariantStockAndBatches(deduction.variantId, deduction.allocations);
+    }
+    if (newOrder?._id) {
+      await this.orderRepo.deleteOrder(String(newOrder._id)).catch(() => undefined);
+    }
+
     // Xử lý E11000 Duplicate Key (Race condition của Idempotency Key)
     if (error.code === 11000 && data.idempotencyKey) {
       const existingOrder = await this.orderRepo.findOne({
@@ -575,6 +595,8 @@ export class CheckoutService {
 };
 
   createPOSOrder = async (operator: any, data: any) => {
+  const activeShift = await this.posShiftRepo.findOpenByOperator(String(operator._id));
+  if (!activeShift) throw badRequest("POS operator must open a shift before selling");
   // Generate POS Receipt Number
   const today = new Date();
   const dateStr = today.toISOString().slice(0, 10).replace(/-/g, ""); // e.g., 20260708
@@ -622,9 +644,9 @@ export class CheckoutService {
   const variantMap = new Map(variantsList.map(v => [v._id.toString(), v]));
 
   for (const item of data.items) {
-    if (!mongoose.Types.ObjectId.isValid(item.productId))
+    if (!isValidId(item.productId))
       throw badRequest("Invalid productId");
-    if (!item.variantId || !mongoose.Types.ObjectId.isValid(item.variantId))
+    if (!item.variantId || !isValidId(item.variantId))
       throw badRequest("Invalid variantId");
 
     const product = productMap.get(item.productId);
@@ -705,7 +727,7 @@ export class CheckoutService {
   );
 
   // 4. Bắt đầu Transaction cho POS Checkout
-  const session = await mongoose.startSession();
+  const session = createNoopSession();
   session.startTransaction();
 
   let newOrder;
@@ -719,19 +741,13 @@ export class CheckoutService {
       a.variantId.toString().localeCompare(b.variantId.toString())
     );
     for (const item of sortedItemsToDeduct) {
-      await this.orderRepo.decrementVariantStock(
-        item.variantId.toString(),
-        item.quantity,
-        session
-      );
-
-      const costPriceTotal = await this.inventoryService.deductBatchesFIFO(
+      const batchDeduction = await this.inventoryService.deductVariantStockAndBatches(
         item.variantId,
         item.quantity,
-        session
       );
-      item.costPriceTotal = costPriceTotal;
-      orderTotalCost += costPriceTotal;
+      item.costPriceTotal = batchDeduction.totalCost;
+      item.batchAllocations = batchDeduction.allocations;
+      orderTotalCost += batchDeduction.totalCost;
     }
 
     // Tạo đơn hàng
@@ -756,6 +772,7 @@ export class CheckoutService {
       note: data.note || (totalDiscountAmount > 0 ? `Giảm giá tại quầy: ${totalDiscountAmount.toLocaleString("vi-VN")}₫` : ""),
       userId: customerUser ? (customerUser._id as any) : null,
       channel: "pos",
+      posShiftId: activeShift.id,
       creatorId: operator._id as any,
       receiptNumber,
       paymentStatus: "paid",
@@ -787,6 +804,16 @@ export class CheckoutService {
     );
 
     orderItems = (newOrder as any).items;
+
+    await this.inventoryService.createStockReservations(
+      String(newOrder._id),
+      normalizedItems.map((item: any) => ({
+        variantId: String(item.variantId),
+        quantity: item.quantity,
+      })),
+      new Date(Date.now() + 15 * 60 * 1000),
+      "confirmed",
+    );
 
     if (customerUser) {
       const pointsEarned = Math.floor(finalTotalAmount / orderSettings.pointsEarnRate);

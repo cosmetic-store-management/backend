@@ -1,10 +1,12 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 
 @injectable()
 export class OrderActivityRepository {
-  async logActivity(data: any, _session?: any) {
-    const row = await prisma.orderActivity.create({
+  async logActivity(data: any, session?: Prisma.TransactionClient) {
+    const db = session ?? prisma;
+    const row = await db.orderActivity.create({
       data: {
         orderId: String(data.orderId),
         actorName: data.actorName || data.operatorName || "System",

@@ -1,9 +1,8 @@
 import { injectable, inject } from "tsyringe";
-import mongoose from "mongoose";
 import { generateUniqueCode } from "../../../../shared/helpers/crypto-code.js";
 import { badRequest, forbidden, notFound } from "../../../../shared/errors/httpErrors.js";
-import Order from "../models/order.schema.js";
-import PaymentTransaction from "../models/payment-transaction.schema.js";
+import { OrderRepository } from "../order.repository.js";
+import { TransactionRepository } from "../transaction/transaction.repository.js";
 import { ReturnRepository } from "./return.repository.js";
 import { InventoryService } from "../../../catalog/inventory/inventory.service.js";
 import { invalidateReportCache } from "../../../shared/report/report.repository.js";
@@ -18,13 +17,15 @@ export class ReturnService {
   constructor(
     @inject(ReturnRepository) private readonly returnRepo: ReturnRepository,
     @inject(InventoryService) private readonly inventoryService: InventoryService,
+    @inject(OrderRepository) private readonly orderRepo: OrderRepository,
+    @inject(TransactionRepository) private readonly transactionRepo: TransactionRepository,
   ) {}
 
   createReturnRequest = async (
     actor: { _id: any; role?: string },
     input: CreateReturnRequestInput,
   ) => {
-    const order = await Order.findById(input.orderId);
+    const order = await this.orderRepo.findOrderById(String(input.orderId));
     if (!order) throw notFound("Đơn hàng không tồn tại");
 
     const isAdminOrStaff = actor.role && actor.role !== "customer";
@@ -51,7 +52,7 @@ export class ReturnService {
 
     for (const reqItem of input.items) {
       const orderItem = order.items.find(
-        (i) => i.variantId.toString() === reqItem.variantId,
+        (i: any) => i.variantId.toString() === reqItem.variantId,
       );
       if (!orderItem) {
         throw badRequest(`Sản phẩm ${reqItem.variantId} không có trong đơn hàng`);
@@ -93,7 +94,7 @@ export class ReturnService {
 
     const created = await this.returnRepo.create({
       code,
-      orderId: order._id as mongoose.Types.ObjectId,
+      orderId: order._id as string,
       orderCode: order.code,
       userId: order.userId,
       channel: order.channel,
@@ -139,7 +140,7 @@ export class ReturnService {
       throw badRequest("Chỉ có thể duyệt yêu cầu đang ở trạng thái pending");
     }
     return this.returnRepo.updateStatus(id, "approved", {
-      processedBy: new mongoose.Types.ObjectId(operatorId),
+      processedBy: String(operatorId),
       approvedAt: new Date(),
     });
   };
@@ -156,7 +157,7 @@ export class ReturnService {
     }
     return this.returnRepo.updateStatus(id, "rejected", {
       rejectReason,
-      processedBy: new mongoose.Types.ObjectId(operatorId),
+      processedBy: String(operatorId),
     });
   };
 
@@ -210,7 +211,7 @@ export class ReturnService {
       throw badRequest("Cần xác nhận đã nhận hàng trả về trước khi hoàn tiền");
     }
 
-    await PaymentTransaction.create({
+    await this.transactionRepo.createTransaction({
       orderId: doc.orderId,
       paymentMethod: doc.refundMethod,
       providerTransactionId: `REFUND-${doc.code}`,
@@ -229,6 +230,32 @@ export class ReturnService {
       refundedAt: new Date(),
       processedBy: operatorId,
     });
+
+    const order = await this.orderRepo.findOrderById(String(doc.orderId));
+    if (order) {
+      const returns = await this.returnRepo.findByOrderId(String(doc.orderId));
+      const returnedByVariant = new Map<string, number>();
+      for (const request of returns) {
+        if (request.status === "rejected") continue;
+        for (const item of request.items) {
+          const key = String(item.variantId);
+          returnedByVariant.set(key, (returnedByVariant.get(key) || 0) + item.quantity);
+        }
+      }
+      const isFullyReturned = order.items.every(
+        (item: any) => (returnedByVariant.get(String(item.variantId)) || 0) >= item.quantity,
+      );
+      await this.orderRepo.findOneAndUpdateOrder(
+        { _id: String(doc.orderId) },
+        {
+          $set: {
+            orderStatus: isFullyReturned ? "returned" : "completed",
+            paymentStatus: isFullyReturned ? "refunded" : "partially_refunded",
+          },
+        },
+        { new: true },
+      );
+    }
 
     invalidateReportCache();
     return updated;

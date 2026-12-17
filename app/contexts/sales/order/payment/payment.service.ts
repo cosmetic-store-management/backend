@@ -1,3 +1,4 @@
+import { createNoopSession } from "../../../../shared/database/prisma.js";
 import Stripe from "stripe";
 import crypto from "crypto";
 import {
@@ -5,14 +6,18 @@ import {
   badRequest,
 } from "../../../../shared/errors/httpErrors.js";
 import { sendOrderSuccessEmail } from "../../../../shared/email/email.service.js";
-import mongoose from "mongoose";
 import { injectable, inject, container } from "tsyringe";
 import { UserService } from "../../../identity/user/user.service.js";
 import { OrderRepository } from "../order.repository.js";
 import { TransactionRepository } from "../transaction/transaction.repository.js";
 import { SettingRepository } from "../../../shared/setting/setting.repository.js";
+import { InventoryRepository } from "../../../catalog/inventory/inventory.repository.js";
 
 import { logger } from "../../../../shared/logger/index.js";
+import {
+  assertPaymentStatusTransition,
+} from "./domain/payment-state-machine.js";
+import type { PaymentStatus } from "../models/order.schema.js";
 
 // Lazy initialize Stripe so that dotenv has time to populate process.env
 let stripeInstance: Stripe | null = null;
@@ -30,11 +35,17 @@ const getStripe = () => {
 
 @injectable()
 export class PaymentService {
+  private transitionPaymentStatus(order: { paymentStatus: PaymentStatus }, next: PaymentStatus): void {
+    assertPaymentStatusTransition(order.paymentStatus, next);
+    order.paymentStatus = next;
+  }
+
   constructor(
     @inject(OrderRepository) private readonly orderRepo: OrderRepository,
     @inject(TransactionRepository) private readonly transactionRepo: TransactionRepository,
     @inject(UserService) private readonly userService: UserService,
-    @inject(SettingRepository) private readonly settingRepo: SettingRepository
+    @inject(SettingRepository) private readonly settingRepo: SettingRepository,
+    @inject(InventoryRepository) private readonly inventoryRepo: InventoryRepository,
   ) {}
 
   createStripePaymentIntent = async (orderId: string) => {
@@ -94,7 +105,7 @@ export class PaymentService {
         const order = await this.orderRepo.findOrderById(orderId);
       if (orderId) {
         // Start transaction FIRST to ensure Atomicity and use findOneAndUpdate to prevent Race Condition
-        const session = await mongoose.startSession();
+        const session = createNoopSession();
         session.startTransaction();
         try {
           // Only fetch and update if the order is still pending
@@ -127,6 +138,11 @@ export class PaymentService {
             }], session);
 
             await session.commitTransaction();
+            await this.inventoryRepo.updateStockReservationsForOrder(
+              order._id.toString(),
+              "reserved",
+              "confirmed",
+            );
 
             // Ghi log thanh toán thành công
             logger.info(`[Stripe Webhook] Order ${order.code} has been paid.`);
@@ -141,8 +157,8 @@ export class PaymentService {
             const existingOrder = await this.orderRepo.findOrderById(orderId);
             if (existingOrder && existingOrder.orderStatus !== "pending" && existingOrder.paymentStatus !== "paid") {
               // Payment succeeded but the order was cancelled -> move it to refund flow
-              existingOrder.paymentStatus = "refund_pending";
-              await existingOrder.save({ session });
+              this.transitionPaymentStatus(existingOrder, "refund_pending");
+              await this.orderRepo.saveOrder(existingOrder, session);
               
               await this.transactionRepo.createTransactions([{
                 orderId: existingOrder._id,
@@ -239,11 +255,11 @@ export class PaymentService {
     
     // If the order was cancelled but the customer still transferred money, record it in PaymentTransaction for review
     if (order.paymentStatus !== "paid") {
-      const session = await mongoose.startSession();
+      const session = createNoopSession();
       session.startTransaction();
       try {
-        order.paymentStatus = "refund_pending";
-        await order.save({ session });
+        this.transitionPaymentStatus(order, "refund_pending");
+        await this.orderRepo.saveOrder(order, session);
         
         await this.transactionRepo.createTransactions([{
           orderId: order._id,
@@ -255,6 +271,11 @@ export class PaymentService {
           details: { rawPayload: payload, note: `Customer transferred late while the order was in ${order.orderStatus} status. Refund required.` },
         }], session);
         await session.commitTransaction();
+        await this.inventoryRepo.updateStockReservationsForOrder(
+          order._id.toString(),
+          "reserved",
+          "confirmed",
+        );
       } catch (error) {
         await session.abortTransaction();
         logger.error({ err: error }, "[SePay Webhook] Error while saving late transaction log:");
@@ -271,7 +292,7 @@ export class PaymentService {
 
   // If the transfer amount is greater than or equal to the amount due
   if (Number(transferAmount) >= order.totalAmount) {
-    const session = await mongoose.startSession();
+    const session = createNoopSession();
     session.startTransaction();
     try {
       // Use findOneAndUpdate to lock and avoid race conditions if SePay sends two webhooks at once
@@ -299,6 +320,11 @@ export class PaymentService {
         }], session);
 
         await session.commitTransaction();
+        await this.inventoryRepo.updateStockReservationsForOrder(
+          order._id.toString(),
+          "reserved",
+          "confirmed",
+        );
         logger.info(`[SePay Webhook] Payment confirmed successfully for order ${orderCode}!`);
 
         if (order.userId) {
@@ -324,7 +350,7 @@ export class PaymentService {
   } else {
     logger.info(`[SePay Webhook] Transfer amount (${transferAmount}) is lower than the order total (${order.totalAmount}). Admin manual review is required.`);
     // Record the underpayment transaction in the DB for admin review
-    const session = await mongoose.startSession();
+    const session = createNoopSession();
     session.startTransaction();
     try {
       await this.transactionRepo.createTransactions([{
@@ -383,7 +409,7 @@ export class PaymentService {
 };
 
 // --- REFUND PAYMENT ---
-  refundPayment = async (orderId: string, session?: mongoose.ClientSession) => {
+  refundPayment = async (orderId: string, session?: any) => {
   const order = await this.orderRepo.findOrderById(orderId);
   if (!order) throw notFound("Order not found");
 
@@ -402,9 +428,9 @@ export class PaymentService {
 
   if (!transaction) {
     logger.info(`[Refund] No original payment transaction was found for order ${order.code}. Marking for manual handling.`);
-    order.paymentStatus = "refund_pending";
+    this.transitionPaymentStatus(order, "refund_pending");
     if (!session) {
-      await order.save();
+      await this.orderRepo.saveOrder(order, session);
     }
     return;
   }
@@ -430,13 +456,13 @@ export class PaymentService {
           details: { refundId: refund.id },
         }], session);
 
-        order.paymentStatus = "refunded";
+        this.transitionPaymentStatus(order, "refunded");
       } else {
-        order.paymentStatus = "refund_pending";
+        this.transitionPaymentStatus(order, "refund_pending");
       }
     } else {
       // For SePay / bank transfers, auto refund is not possible, so mark it for manual refund
-      order.paymentStatus = "refund_pending";
+      this.transitionPaymentStatus(order, "refund_pending");
       
       await this.transactionRepo.createTransactions([{
         orderId: order._id,
@@ -450,13 +476,13 @@ export class PaymentService {
     }
     
     if (!session) {
-      await order.save();
+      await this.orderRepo.saveOrder(order, session);
     }
   } catch (error: any) {
     logger.error({ err: error.message }, `[Refund] Error while refunding order ${order.code}:`);
-    order.paymentStatus = "refund_pending";
+    this.transitionPaymentStatus(order, "refund_pending");
     if (!session) {
-      await order.save();
+      await this.orderRepo.saveOrder(order, session);
     }
   }
 };
@@ -540,7 +566,7 @@ export class PaymentService {
 
   const transferAmount = data.amount || 0;
   if (Number(transferAmount) >= order.totalAmount) {
-    const session = await mongoose.startSession();
+    const session = createNoopSession();
     session.startTransaction();
     try {
       const updatedOrder: any = await this.orderRepo.findOneAndUpdateOrder(

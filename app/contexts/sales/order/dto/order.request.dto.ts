@@ -39,7 +39,7 @@ export const PreviewOrderSchema = z.object({
 
 export const UpdateOrderStatusSchema = z.object({
   orderStatus: z.enum(
-    ["pending", "processing", "shipping", "completed", "cancelled", "returned"],
+    ["pending", "processing", "shipping", "delivery_failed", "completed", "cancelled", "returned"],
     "Invalid order status",
   ),
   trackingCode: z.string().trim().optional(), // Mã vận đơn (giao hàng)

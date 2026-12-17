@@ -1,5 +1,6 @@
 import { injectable } from "tsyringe";
 import { prisma } from "../../../shared/database/prisma.js";
+import type { Prisma } from "@prisma/client";
 import { logger } from "../../../shared/logger/index.js";
 
 type Query = Record<string, any>;
@@ -115,14 +116,17 @@ export class OrderRepository {
     return rows.map(mapOrderRow);
   }
 
-  async createOrder(data: Record<string, any>, _session?: any): Promise<any> {
-    const row = await prisma.order.create({
+  async createOrder(data: Record<string, any>, session?: Prisma.TransactionClient): Promise<any> {
+    const db = session ?? prisma;
+    const row = await db.order.create({
       data: {
         code: data.code,
         userId: data.userId ? String(data.userId) : null,
         creatorId: data.creatorId ? String(data.creatorId) : null,
         branchId: data.branchId ? String(data.branchId) : null,
+        posShiftId: data.posShiftId ? String(data.posShiftId) : null,
         channel: data.channel || "online",
+        receiptNumber: data.receiptNumber || null,
         receiverName: data.receiverName || "Khách lẻ",
         phone: data.phone || "",
         province: data.province || "",
@@ -132,6 +136,13 @@ export class OrderRepository {
         orderStatus: data.orderStatus || "pending",
         paymentMethod: data.paymentMethod || "cod",
         paymentStatus: data.paymentStatus || "pending",
+        shippingProvider: data.shippingProvider || null,
+        shippingStatus: data.shippingStatus || null,
+        trackingCode: data.trackingCode || null,
+        estimatedDelivery: data.estimatedDelivery || null,
+        shippedAt: data.shippedAt || null,
+        deliveredAt: data.deliveredAt || null,
+        shippingRaw: data.shippingRaw ?? undefined,
         subtotal: Number(data.subtotal || 0),
         shippingFee: Number(data.shippingFee || 0),
         voucherCode: data.voucherCode || "",
@@ -139,6 +150,8 @@ export class OrderRepository {
         tierDiscountAmount: Number(data.tierDiscountAmount || 0),
         totalAmount: Number(data.totalAmount || 0),
         totalCost: Number(data.totalCost || 0),
+        usedPoints: Number(data.usedPoints || 0),
+        earnedPoints: Number(data.earnedPoints || 0),
         idempotencyKey: data.idempotencyKey || null,
         note: data.note || "",
         completedAt: data.completedAt || null,
@@ -153,6 +166,7 @@ export class OrderRepository {
             quantity: Number(i.quantity || 1),
             lineTotal: Number(i.lineTotal || 0),
             costPriceTotal: Number(i.costPriceTotal || 0),
+            batchAllocations: i.batchAllocations ?? undefined,
           })),
         },
       },
@@ -178,10 +192,21 @@ export class OrderRepository {
         district: order.district,
         ward: order.ward,
         street: order.street,
+        shippingProvider: order.shippingProvider ?? undefined,
+        shippingStatus: order.shippingStatus ?? undefined,
+        trackingCode: order.trackingCode ?? undefined,
+        estimatedDelivery: order.estimatedDelivery ?? undefined,
+        shippedAt: order.shippedAt ?? undefined,
+        deliveredAt: order.deliveredAt ?? undefined,
+        shippingRaw: order.shippingRaw ?? undefined,
       },
       include: { items: true },
     });
     return mapOrderRow(row);
+  }
+
+  async deleteOrder(id: string): Promise<void> {
+    await prisma.order.delete({ where: { id } });
   }
 
   async findOneAndUpdateOrder(
@@ -204,6 +229,13 @@ export class OrderRepository {
         ...(setData.note !== undefined ? { note: setData.note } : {}),
         ...(setData.completedAt !== undefined ? { completedAt: setData.completedAt } : {}),
         ...(setData.cancelledAt !== undefined ? { cancelledAt: setData.cancelledAt } : {}),
+        ...(setData.trackingCode !== undefined ? { trackingCode: setData.trackingCode } : {}),
+        ...(setData.shippingProvider !== undefined ? { shippingProvider: setData.shippingProvider } : {}),
+        ...(setData.shippingStatus !== undefined ? { shippingStatus: setData.shippingStatus } : {}),
+        ...(setData.estimatedDelivery !== undefined ? { estimatedDelivery: setData.estimatedDelivery } : {}),
+        ...(setData.shippedAt !== undefined ? { shippedAt: setData.shippedAt } : {}),
+        ...(setData.deliveredAt !== undefined ? { deliveredAt: setData.deliveredAt } : {}),
+        ...(setData.shippingRaw !== undefined ? { shippingRaw: setData.shippingRaw } : {}),
       },
       include: { items: true },
     });

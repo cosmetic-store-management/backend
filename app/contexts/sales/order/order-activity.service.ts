@@ -1,5 +1,4 @@
 import { injectable, inject } from "tsyringe";
-import mongoose from "mongoose";
 import { OrderActivityRepository } from "./order-activity.repository.js";
 
 @injectable()
@@ -9,26 +8,26 @@ export class OrderActivityService {
   ) {}
 
   logOrderActivity = async (
-    orderId: string | mongoose.Types.ObjectId,
+    orderId: string | string,
     action: string,
     data: {
       statusFrom?: string;
       statusTo?: string;
       note?: string;
-      operatorId?: string | mongoose.Types.ObjectId;
+      operatorId?: string | string;
       operatorName?: string;
     },
-    session?: mongoose.ClientSession,
+    session?: any,
   ) => {
     const activityData = {
-      orderId: typeof orderId === "string" ? new mongoose.Types.ObjectId(orderId) : orderId,
+      orderId: typeof orderId === "string" ? String(orderId) : orderId,
       action,
       statusFrom: data.statusFrom,
       statusTo: data.statusTo,
       note: data.note,
       operatorId: data.operatorId
         ? typeof data.operatorId === "string"
-          ? new mongoose.Types.ObjectId(data.operatorId)
+          ? String(data.operatorId)
           : data.operatorId
         : undefined,
       operatorName: data.operatorName,
@@ -37,7 +36,7 @@ export class OrderActivityService {
     return this.activityRepo.logActivity(activityData, session);
   };
 
-  getOrderActivities = async (orderId: string | mongoose.Types.ObjectId) => {
+  getOrderActivities = async (orderId: string | string) => {
     return this.activityRepo.getOrderActivities(orderId);
   };
 }

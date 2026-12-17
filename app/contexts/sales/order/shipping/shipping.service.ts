@@ -1,5 +1,8 @@
 import { SettingService } from "../../../shared/setting/setting.service.js";
 import { container } from "tsyringe";
+import { prisma } from "../../../shared/database/prisma.js";
+import { badRequest, notFound } from "../../../shared/errors/httpErrors.js";
+import { GHNShippingAdapter } from "./adapters/ghn-shipping.adapter.js";
 
 /**
  * Hàm loại bỏ dấu Tiếng Việt để so sánh chuỗi chính xác
@@ -74,4 +77,68 @@ export const calcShippingFeeFromSettings = async (
   }
 
   return 15000;
+};
+
+const shippingAdapter = new GHNShippingAdapter();
+
+/**
+ * Creates a shipment through the configured adapter and persists the carrier
+ * result. The order state is intentionally not advanced here: the caller
+ * still has to move the order to `shipping` after stock/payment checks.
+ */
+export const createShipmentForOrder = async (orderId: string) => {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true },
+  });
+  if (!order) throw notFound("Order not found");
+  if (["cancelled", "returned"].includes(order.orderStatus)) {
+    throw badRequest("Cannot create a shipment for a cancelled or returned order");
+  }
+  if (order.trackingCode) {
+    return order;
+  }
+
+  const result = await shippingAdapter.createShipment({
+    orderCode: order.code,
+    receiverName: order.receiverName,
+    receiverPhone: order.phone,
+    address: [order.street, order.ward, order.district, order.province]
+      .filter(Boolean)
+      .join(", "),
+    codAmount: order.paymentMethod === "cod" ? Number(order.totalAmount) : 0,
+    weightGrams: Math.max(order.items.reduce((total, item) => total + item.quantity, 0) * 100, 100),
+  });
+
+  return prisma.order.update({
+    where: { id: order.id },
+    data: {
+      shippingProvider: result.provider,
+      shippingStatus: "ready",
+      trackingCode: result.trackingCode,
+      estimatedDelivery: result.estimatedDelivery,
+      shippingRaw: result.raw as any,
+    },
+    include: { items: true },
+  });
+};
+
+export const updateShippingStatus = async (
+  trackingCode: string,
+  status: string,
+  raw?: unknown,
+) => {
+  const allowed = new Set(["pending", "ready", "picked_up", "delivering", "delivered", "failed", "returned"]);
+  if (!allowed.has(status)) throw badRequest("Invalid shipping status");
+
+  const order = await prisma.order.findUnique({ where: { trackingCode } });
+  if (!order) throw notFound("Shipment not found");
+
+  const data: Record<string, unknown> = {
+    shippingStatus: status,
+    shippingRaw: raw as any,
+  };
+  if (status === "picked_up" && !order.shippedAt) data.shippedAt = new Date();
+  if (status === "delivered" && !order.deliveredAt) data.deliveredAt = new Date();
+  return prisma.order.update({ where: { id: order.id }, data: data as any, include: { items: true } });
 };

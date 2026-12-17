@@ -17,7 +17,8 @@ import { generateUniqueCode } from "../../../../shared/helpers/crypto-code.js";
 export const ALLOWED_TRANSITIONS: Record<string, string[]> = {
   pending: ["processing", "cancelled"],
   processing: ["shipping", "cancelled"],
-  shipping: ["completed", "returned"],
+  shipping: ["completed", "delivery_failed", "cancelled"],
+  delivery_failed: ["shipping", "cancelled"],
   completed: ["return_pending", "returned"],
   cancelled: [],
   returned: [],

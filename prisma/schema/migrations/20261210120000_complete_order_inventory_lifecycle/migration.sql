@@ -1,0 +1,21 @@
+-- Complete the single-store order and batch-inventory lifecycle.
+ALTER TYPE "OrderStatus" ADD VALUE IF NOT EXISTS 'delivery_failed';
+ALTER TYPE "PaymentStatus" ADD VALUE IF NOT EXISTS 'partially_refunded';
+ALTER TABLE "OrderItem" ADD COLUMN IF NOT EXISTS "batchAllocations" JSONB;
+DO $$ BEGIN CREATE TYPE "StockReservationStatus" AS ENUM ('reserved', 'confirmed', 'released', 'expired'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "posShiftId" TEXT, ADD COLUMN IF NOT EXISTS "receiptNumber" TEXT, ADD COLUMN IF NOT EXISTS "usedPoints" INTEGER NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS "earnedPoints" INTEGER NOT NULL DEFAULT 0;
+DO $$ BEGIN CREATE TYPE "PosShiftStatus" AS ENUM ('open', 'closed', 'reconciled'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE TABLE IF NOT EXISTS "PosShift" ("id" TEXT NOT NULL, "code" TEXT NOT NULL, "operatorId" TEXT NOT NULL, "openedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "closedAt" TIMESTAMP(3), "openingCash" DECIMAL(14,2) NOT NULL, "expectedCash" DECIMAL(14,2), "actualCash" DECIMAL(14,2), "variance" DECIMAL(14,2), "status" "PosShiftStatus" NOT NULL DEFAULT 'open', "closingNote" TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL, CONSTRAINT "PosShift_pkey" PRIMARY KEY ("id"));
+CREATE UNIQUE INDEX IF NOT EXISTS "Order_receiptNumber_key" ON "Order"("receiptNumber");
+CREATE UNIQUE INDEX IF NOT EXISTS "PosShift_code_key" ON "PosShift"("code");
+CREATE INDEX IF NOT EXISTS "Order_posShiftId_createdAt_idx" ON "Order"("posShiftId", "createdAt");
+CREATE INDEX IF NOT EXISTS "PosShift_operatorId_status_idx" ON "PosShift"("operatorId", "status");
+CREATE INDEX IF NOT EXISTS "PosShift_openedAt_status_idx" ON "PosShift"("openedAt", "status");
+DO $$ BEGIN ALTER TABLE "PosShift" ADD CONSTRAINT "PosShift_operatorId_fkey" FOREIGN KEY ("operatorId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN ALTER TABLE "Order" ADD CONSTRAINT "Order_posShiftId_fkey" FOREIGN KEY ("posShiftId") REFERENCES "PosShift"("id") ON DELETE SET NULL ON UPDATE CASCADE; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE TABLE IF NOT EXISTS "StockReservation" ("id" TEXT NOT NULL, "orderId" TEXT NOT NULL, "variantId" TEXT NOT NULL, "quantity" INTEGER NOT NULL, "expiresAt" TIMESTAMP(3) NOT NULL, "status" "StockReservationStatus" NOT NULL DEFAULT 'reserved', "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL, CONSTRAINT "StockReservation_pkey" PRIMARY KEY ("id"));
+CREATE INDEX IF NOT EXISTS "StockReservation_orderId_status_idx" ON "StockReservation"("orderId", "status");
+CREATE INDEX IF NOT EXISTS "StockReservation_status_expiresAt_idx" ON "StockReservation"("status", "expiresAt");
+CREATE INDEX IF NOT EXISTS "StockReservation_variantId_status_idx" ON "StockReservation"("variantId", "status");
+DO $$ BEGIN ALTER TABLE "StockReservation" ADD CONSTRAINT "StockReservation_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN ALTER TABLE "StockReservation" ADD CONSTRAINT "StockReservation_variantId_fkey" FOREIGN KEY ("variantId") REFERENCES "Variant"("id") ON DELETE RESTRICT ON UPDATE CASCADE; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
