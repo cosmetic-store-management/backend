@@ -10,10 +10,10 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "lcov", "html"],
       include: [
-        "app/contexts/**/*.service.ts",
-        "app/contexts/**/*.repository.ts",
+        "src/contexts/**/*.service.ts",
+        "src/contexts/**/*.repository.ts",
       ],
-      exclude: ["app/**/domain/**", "app/**/dto/**"],
+      exclude: ["src/**/domain/**", "src/**/dto/**"],
     },
     // Run sequentially to keep transactional PostgreSQL tests deterministic.
     fileParallelism: false,

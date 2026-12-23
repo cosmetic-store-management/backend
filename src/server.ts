@@ -1,9 +1,9 @@
 import "reflect-metadata";
 import "dotenv/config";
 import type { Server } from "http";
-import { createApp } from "./app/bootstrap/app.js";
-import { initRuntime, registerGracefulShutdown } from "./app/bootstrap/lifecycle.js";
-import { logger } from "./app/shared/logger/index.js";
+import { createApp } from "./bootstrap/app.js";
+import { initRuntime, registerGracefulShutdown } from "./bootstrap/lifecycle.js";
+import { logger } from "./shared/logger/index.js";
 
 const PORT = Number(process.env.PORT || 5000);
 const NODE_ENV = process.env.NODE_ENV || "development";

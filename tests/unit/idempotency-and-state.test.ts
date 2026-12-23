@@ -4,15 +4,15 @@ import request from "supertest";
 import {
   idempotencyMiddleware,
   clearIdempotencyCache,
-} from "../../app/middlewares/idempotency.middleware.js";
+} from "../../src/middlewares/idempotency.middleware.js";
 import {
   assertOrderStatusTransition,
   canTransitionOrderStatus,
-} from "../../app/contexts/sales/order/domain/order-state-machine.js";
+} from "../../src/contexts/sales/order/domain/order-state-machine.js";
 import {
   assertPaymentStatusTransition,
   canTransitionPaymentStatus,
-} from "../../app/contexts/sales/order/payment/domain/payment-state-machine.js";
+} from "../../src/contexts/sales/order/payment/domain/payment-state-machine.js";
 
 describe("Idempotency Middleware", () => {
   beforeEach(() => {

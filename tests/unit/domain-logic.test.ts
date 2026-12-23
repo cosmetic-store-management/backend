@@ -1,14 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { VietQRPaymentAdapter } from "../../app/contexts/sales/order/payment/adapters/vietqr-payment.adapter.js";
-import { GHNShippingAdapter } from "../../app/contexts/sales/order/shipping/adapters/ghn-shipping.adapter.js";
-import { BatchExpiryClassifier } from "../../app/contexts/catalog/inventory/domain/expiry-classifier.js";
-import { calculateCheckoutOrder } from "../../app/contexts/sales/order/checkout/domain/checkout-pipeline.js";
+import { VietQRPaymentAdapter } from "../../src/contexts/sales/order/payment/adapters/vietqr-payment.adapter.js";
+import { GHNShippingAdapter } from "../../src/contexts/sales/order/shipping/adapters/ghn-shipping.adapter.js";
+import { BatchExpiryClassifier } from "../../src/contexts/catalog/inventory/domain/expiry-classifier.js";
+import { calculateCheckoutOrder } from "../../src/contexts/sales/order/checkout/domain/checkout-pipeline.js";
 import {
   createStockReservation,
   expireStockReservation,
   transitionStockReservation,
-} from "../../app/contexts/catalog/inventory/domain/stock-reservation.js";
-import { assertPosShiftTransition } from "../../app/contexts/sales/pos/pos-shift.domain.js";
+} from "../../src/contexts/catalog/inventory/domain/stock-reservation.js";
+import { assertPosShiftTransition } from "../../src/contexts/sales/pos/pos-shift.domain.js";
 
 describe("Core Domain Logic (Deep Modules)", () => {
   it("VietQRPaymentAdapter generates valid QR URL", async () => {

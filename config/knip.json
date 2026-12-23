@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["server.ts", "worker.ts"],
-  "project": ["app/**/*.ts"],
+  "entry": ["src/server.ts", "src/worker.ts"],
+  "project": ["src/**/*.ts"],
   "ignore": ["dist/**", "prisma/**", "tests/**"]
 }

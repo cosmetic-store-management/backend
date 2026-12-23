@@ -5,9 +5,9 @@ const databaseUrl = process.env.DATABASE_URL;
 
 describe.skipIf(!databaseUrl)("Inventory FEFO integration", () => {
   it("deducts from the earliest non-expired batch first", async () => {
-    const { prisma } = await import("../../app/shared/database/prisma.js");
+    const { prisma } = await import("../../src/shared/database/prisma.js");
     const { InventoryRepository } = await import(
-      "../../app/contexts/catalog/inventory/inventory.repository.js"
+      "../../src/contexts/catalog/inventory/inventory.repository.js"
     );
 
     const productId = randomUUID();

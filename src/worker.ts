@@ -1,16 +1,16 @@
 import "reflect-metadata";
 import "dotenv/config";
 import { Queue, Worker } from "bullmq";
-import { initRuntime, registerGracefulShutdown } from "./app/bootstrap/lifecycle.js";
-import { logger } from "./app/shared/logger/index.js";
-import { prisma } from "./app/shared/database/prisma.js";
+import { initRuntime, registerGracefulShutdown } from "./bootstrap/lifecycle.js";
+import { logger } from "./shared/logger/index.js";
+import { prisma } from "./shared/database/prisma.js";
 import {
   getBullConnection,
   QUEUE_NAMES,
   type AuditLogJobPayload,
   type EmailJobPayload,
   type OrderPostProcessPayload,
-} from "./app/shared/queue/queues.js";
+} from "./shared/queue/queues.js";
 
 const WORKER_CONCURRENCY = Number(process.env.WORKER_CONCURRENCY || 5);
 const UNPAID_ORDER_TIMEOUT_MS = 15 * 60 * 1000;

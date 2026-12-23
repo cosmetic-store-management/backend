@@ -12,7 +12,7 @@ module.exports = {
       name: "domain-must-be-pure",
       severity: "error",
       comment: "Tầng domain/ không được phụ thuộc vào controller, route, repository hoặc Mongoose/Prisma",
-      from: { path: "^app/contexts/.*/domain/" },
+      from: { path: "^src/contexts/.*/domain/" },
       to: {
         path: "(controller|route|repository)\\.ts$|mongoose|@prisma/client",
       },
@@ -21,10 +21,10 @@ module.exports = {
       name: "no-cross-context-models",
       severity: "warn",
       comment: "Không import trực tiếp models/ của Bounded Context khác",
-      from: { path: "^app/contexts/([^/]+)/" },
+      from: { path: "^src/contexts/([^/]+)/" },
       to: {
-        path: "^app/contexts/([^/]+)/.*/models/",
-        pathNot: "^app/contexts/$1/",
+        path: "^src/contexts/([^/]+)/.*/models/",
+        pathNot: "^src/contexts/$1/",
       },
     },
   ],
