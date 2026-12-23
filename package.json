@@ -46,7 +46,6 @@
     "morgan": "^1.11.0",
     "multer": "^2.2.0",
     "node-cache": "^5.1.2",
-    "node-cron": "^4.5.0",
     "nodemailer": "^9.0.1",
     "passport": "^0.7.0",
     "passport-facebook": "^3.0.0",
@@ -61,7 +60,6 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@faker-js/faker": "^10.5.0",
     "@types/compression": "^1.7.5",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
@@ -78,11 +76,9 @@
     "dependency-cruiser": "^18.9.0",
     "jscpd": "^5.4.3",
     "knip": "^6.50.0",
-    "mongodb-memory-server": "^11.2.0",
     "oxlint": "^1.96.0",
     "prisma": "^6.19.3",
     "supertest": "^7.2.2",
-    "ts-morph": "^28.0.0",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
