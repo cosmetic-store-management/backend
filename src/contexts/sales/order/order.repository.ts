@@ -117,14 +117,14 @@ export class OrderRepository {
   }
 
   async createOrder(data: Record<string, any>, session?: Prisma.TransactionClient): Promise<any> {
-    const db = session ?? prisma;
+    const db = session && "order" in session ? session : prisma;
     const row = await db.order.create({
       data: {
         code: data.code,
-        userId: data.userId ? String(data.userId) : null,
-        creatorId: data.creatorId ? String(data.creatorId) : null,
+        ...(data.userId ? { user: { connect: { id: String(data.userId) } } } : {}),
+        ...(data.creatorId ? { creator: { connect: { id: String(data.creatorId) } } } : {}),
         branchId: data.branchId ? String(data.branchId) : null,
-        posShiftId: data.posShiftId ? String(data.posShiftId) : null,
+        ...(data.posShiftId ? { posShift: { connect: { id: String(data.posShiftId) } } } : {}),
         channel: data.channel || "online",
         receiptNumber: data.receiptNumber || null,
         receiverName: data.receiverName || "Khách lẻ",

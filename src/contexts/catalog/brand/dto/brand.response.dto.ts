@@ -39,7 +39,7 @@ export const mapBrand = (
     name: brand.name,
     slug: brand.slug,
     description: brand.description,
-    imageUrl: brand.imageUrl,
+    imageUrl: brand.imageUrl || (brand as any).logoUrl || "",
     country: brand.country,
     isActive: brand.isActive,
     productCount,

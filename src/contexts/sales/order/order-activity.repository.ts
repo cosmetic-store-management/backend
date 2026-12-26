@@ -5,7 +5,7 @@ import type { Prisma } from "@prisma/client";
 @injectable()
 export class OrderActivityRepository {
   async logActivity(data: any, session?: Prisma.TransactionClient) {
-    const db = session ?? prisma;
+    const db = session && "orderActivity" in session ? session : prisma;
     const row = await db.orderActivity.create({
       data: {
         orderId: String(data.orderId),

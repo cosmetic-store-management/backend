@@ -25,12 +25,6 @@ export class PaymentController {
     res.json({ success: true });
   });
 
-  payosWebhook = catchAsync(async (req: Request, res: Response) => {
-    const signatureHeader = req.headers["x-signature"] as string || "";
-    await this.paymentService.handlePayosWebhook(req.body, signatureHeader);
-    res.json({ success: true });
-  });
-
   lookupAccount = catchAsync(async (req: Request, res: Response) => {
     const { bin, accountNumber } = req.body;
     if (!bin || !accountNumber) {
