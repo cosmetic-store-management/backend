@@ -140,17 +140,18 @@ export const requirePermission =
 // Use directly in routes instead of calling authorize() with manual strings.
 
 /** Owner only */
-export const isOwner = authorize("owner");
+export const isOwner = authorize("owner", "admin");
 
 /** Owner or manager */
-export const isManager = authorize("owner", "manager");
+export const isManager = authorize("owner", "admin", "manager");
 
 /** Internal management (owner, manager, staff) */
-export const isStaff = authorize("owner", "manager", "staff");
+export const isStaff = authorize("owner", "admin", "manager", "staff");
 
 /** Logged in — any role */
 export const isAuthenticated = authorize(
   "owner",
+  "admin",
   "manager",
   "staff",
   "customer",

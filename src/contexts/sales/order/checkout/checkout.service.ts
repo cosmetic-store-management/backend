@@ -1,5 +1,6 @@
 import { isValidId } from "../../../../shared/helpers/id.js";
 import { createNoopSession } from "../../../../shared/database/prisma.js";
+import { withVariantLocks } from "../../../../shared/redis/redis.client.js";
 import { injectable, inject } from "tsyringe";
 import { OrderRepository } from "../order.repository.js";
 import { InventoryRepository } from "../../../catalog/inventory/inventory.repository.js";
@@ -434,11 +435,13 @@ export class CheckoutService {
   const session = createNoopSession();
   session.startTransaction();
 
-  let newOrder;
-  let orderItems;
+  let newOrder: any;
+  let orderItems: any;
   const deductions: { variantId: string; allocations: { batchId: string; quantity: number }[] }[] = [];
+  const lockVariantIds = normalizedItems.map((item: any) => String(item.variantId));
 
   try {
+    await withVariantLocks(lockVariantIds, 8000, async () => {
     // Trừ tồn kho trước (Atomic Increment with conditions within session)
     // Sort array to prevent Deadlock when locking multiple variant documents
     let orderTotalCost = 0;
@@ -554,6 +557,7 @@ export class CheckoutService {
     await this.cartRepo.clearCart(user._id.toString());
 
     await session.commitTransaction();
+    });
   } catch (error: any) {
     await session.abortTransaction();
 
@@ -567,7 +571,7 @@ export class CheckoutService {
     }
 
     // Xử lý E11000 Duplicate Key (Race condition của Idempotency Key)
-    if (error.code === 11000 && data.idempotencyKey) {
+    if ((error.code === "P2002" || error.code === 11000) && data.idempotencyKey) {
       const existingOrder = await this.orderRepo.findOne({
         idempotencyKey: data.idempotencyKey,
         userId: user._id,
@@ -730,10 +734,12 @@ export class CheckoutService {
   const session = createNoopSession();
   session.startTransaction();
 
-  let newOrder;
-  let orderItems;
+  let newOrder: any;
+  let orderItems: any;
+  const posLockVariantIds = normalizedItems.map((item: any) => String(item.variantId));
 
   try {
+    await withVariantLocks(posLockVariantIds, 8000, async () => {
     // Trừ tồn kho trước (Atomic Increment with conditions within session)
     // Sort array to prevent Deadlock when locking multiple variant documents
     let orderTotalCost = 0;
@@ -856,6 +862,7 @@ export class CheckoutService {
     }
 
     await session.commitTransaction();
+    });
   } catch (error: any) {
     await session.abortTransaction();
     throw badRequest(error.message || "Error creating POS order, please try again.");

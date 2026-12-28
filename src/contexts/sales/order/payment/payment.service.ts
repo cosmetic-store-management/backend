@@ -59,14 +59,17 @@ export class PaymentService {
   // VND is a zero-decimal currency in Stripe
   const amount = Math.round(order.totalAmount);
 
-  // Create a PaymentIntent with the order amount and currency
-  const paymentIntent = await getStripe().paymentIntents.create({
-    amount,
-    currency: "vnd",
-    metadata: {
-      orderId: order._id.toString(),
+  // Create a PaymentIntent with idempotencyKey to prevent duplicate intents for the same order
+  const paymentIntent = await getStripe().paymentIntents.create(
+    {
+      amount,
+      currency: "vnd",
+      metadata: {
+        orderId: order._id.toString(),
+      },
     },
-  });
+    { idempotencyKey: `pi_${order._id.toString()}` },
+  );
 
   return {
     clientSecret: paymentIntent.client_secret,
@@ -215,7 +218,7 @@ export class PaymentService {
   handleSepayWebhook = async (payload: any, authHeader: string) => {
   // 1. Check the security token to ensure the request comes from SePay
   const webhookSetting = await this.settingRepo.findByKey("global_settings");
-  const configuredToken = webhookSetting?.value?.sepayWebhookToken;
+  const configuredToken = webhookSetting?.value?.sepayWebhookToken || process.env.SEPAY_API_KEY;
   
   if (!configuredToken) {
     throw badRequest("The system has not configured a security token for SePay");

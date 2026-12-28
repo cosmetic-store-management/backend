@@ -83,6 +83,59 @@ export async function releaseStockAtomic(
   return res === -1 ? null : res;
 }
 
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+/**
+ * Distributed lock across multiple variant IDs using Redis SET NX PX.
+ * Keys are deduplicated and sorted ascending to prevent deadlocks.
+ * Releases safely via Lua compare-and-delete in finally.
+ */
+export async function withVariantLocks<T>(
+  variantIds: string[],
+  ttlMs: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const redis = getRedisClient();
+  const sortedIds = [...new Set(variantIds.filter(Boolean))].sort();
+  if (!redis || sortedIds.length === 0) {
+    return fn();
+  }
+
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const acquiredKeys: string[] = [];
+  const maxAttempts = 20;
+  const retryDelayMs = 50;
+
+  try {
+    for (const id of sortedIds) {
+      const lockKey = `lock:variant:${id}`;
+      let locked = false;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const res = await redis.set(lockKey, token, "PX", ttlMs, "NX");
+        if (res === "OK") {
+          locked = true;
+          acquiredKeys.push(lockKey);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+      if (!locked) {
+        throw new Error(`Could not acquire inventory lock for variant ${id}`);
+      }
+    }
+    return await fn();
+  } finally {
+    await Promise.allSettled(
+      acquiredKeys.map((key) => redis.eval(RELEASE_LOCK_LUA, 1, key, token)),
+    );
+  }
+}
+
 export async function disconnectRedis(): Promise<void> {
   if (redisInstance) {
     await redisInstance.quit();

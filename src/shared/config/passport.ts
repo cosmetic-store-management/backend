@@ -43,7 +43,10 @@ const verifyCallback = async (
       // User found, check if this provider is linked
       const isLinked = (user.providers || []).some((p: any) => p.provider === provider && p.providerId === profile.id);
       if (!isLinked) {
+        user.providers = user.providers || [];
         user.providers.push({ provider, providerId: profile.id });
+        if (provider === "google") (user as any).googleId = profile.id;
+        if (provider === "facebook") (user as any).facebookId = profile.id;
         await userRepo.save(user);
       }
     }

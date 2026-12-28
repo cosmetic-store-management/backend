@@ -5,6 +5,7 @@ import {
   isAuthenticated,
   requirePermission,
 } from "../../../../middlewares/auth.middleware.js";
+import { idempotencyMiddleware } from "../../../../middlewares/idempotency.middleware.js";
 import { validate } from "../../../../middlewares/validate.middleware.js";
 import {
   CreateReturnRequestSchema,
@@ -20,6 +21,7 @@ router.post(
   "/",
   authenticate,
   isAuthenticated,
+  idempotencyMiddleware(),
   validate(CreateReturnRequestSchema),
   controller.createReturn,
 );
